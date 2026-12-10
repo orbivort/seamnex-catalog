@@ -56,15 +56,19 @@
       },
       {
         "id": "leave.read",
-        "label": "Read leave balances",
+        "label": "Read leave requests",
         "mode": "read",
-        "description": "Entitlement, taken and remaining leave per employee."
+        "description": "Leave requests with employee, type, dates and approval state.",
+        "path": "/web/index.php/api/v2/leave/leave-requests",
+        "method": "GET"
       },
       {
         "id": "leave.write",
         "label": "Record leave request",
         "mode": "write",
-        "description": "Create a leave request for approval inside the product."
+        "description": "Create a leave request for approval inside the product.",
+        "path": "/web/index.php/api/v2/leave/leave-requests",
+        "method": "POST"
       }
     ],
     "eventModes": [

@@ -66,11 +66,46 @@
       },
       {
         "id": "contacts.write",
-        "label": "Create or update contact",
+        "label": "Create contact",
         "mode": "write",
-        "description": "Upsert a contact and add it to a segment.",
-        "path": "/api/contacts",
-        "method": "POST"
+        "description": "Add a lead with its name, email and source attribution.",
+        "path": "/api/contacts/new",
+        "method": "POST",
+        "write": {
+          "fields": [
+            {
+              "name": "email",
+              "type": "string",
+              "required": true,
+              "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+            },
+            {
+              "name": "firstname",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            },
+            {
+              "name": "lastname",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            },
+            {
+              "name": "company",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            }
+          ],
+          "naturalKey": {
+            "lookupPath": "/api/contacts",
+            "lookupQuery": "where[0][col]=email&where[0][expr]=eq&where[0][val]={email}",
+            "foundPath": "contacts.*.id",
+            "field": "email"
+          },
+          "maxPerHour": 60
+        }
       },
       {
         "id": "segments.read",

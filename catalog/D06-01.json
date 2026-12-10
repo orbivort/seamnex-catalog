@@ -60,7 +60,41 @@
         "mode": "write",
         "description": "Create a to-do linked to a document for an assigned user.",
         "path": "/api/resource/ToDo",
-        "method": "POST"
+        "method": "POST",
+        "write": {
+          "fields": [
+            {
+              "name": "description",
+              "type": "string",
+              "required": true,
+              "maxLength": 2000
+            },
+            {
+              "name": "allocated_to",
+              "type": "string",
+              "required": false
+            },
+            {
+              "name": "priority",
+              "type": "string",
+              "required": false,
+              "pattern": "^(Low|Medium|High)$"
+            },
+            {
+              "name": "date",
+              "type": "string",
+              "required": false,
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          ],
+          "naturalKey": {
+            "lookupPath": "/api/resource/ToDo",
+            "lookupQuery": "filters=[[\"description\",\"=\",\"{description}\"]]&fields=[\"name\"]&limit_page_length=1",
+            "foundPath": "data.0.name",
+            "field": "description"
+          },
+          "maxPerHour": 60
+        }
       },
       {
         "id": "sales-order.read",

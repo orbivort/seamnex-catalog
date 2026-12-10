@@ -66,9 +66,9 @@
       },
       {
         "id": "contacts.write",
-        "label": "Create or update contact",
+        "label": "Create contact",
         "mode": "write",
-        "description": "Upsert a contact with account linkage.",
+        "description": "Create a contact and link it to an existing account.",
         "path": "/api/v1/Contact",
         "method": "POST"
       },
@@ -82,9 +82,11 @@
       },
       {
         "id": "opportunities.write",
-        "label": "Update opportunity stage",
+        "label": "Create opportunity",
         "mode": "write",
-        "description": "Advance a deal and record the activity entry."
+        "description": "Create a deal from a qualified lead, at its first pipeline stage.",
+        "path": "/api/v1/Opportunity",
+        "method": "POST"
       }
     ],
     "eventModes": [

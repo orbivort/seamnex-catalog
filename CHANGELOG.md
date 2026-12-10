@@ -7,6 +7,45 @@ follow the `MAJOR.MINOR.PATCH` form of [Semantic Versioning](https://semver.org/
 Release tags carry a `catalog-` prefix, and the major component is the release year, so tag
 `catalog-2026.11.0` corresponds to version `2026.11.0`.
 
+## [2026.12.0]
+
+### Added
+
+- `D02-01`, `D06-01` and `D09-01` — the first machine-readable write contracts in the catalog. The
+  write operation of each entry now carries a `write` block the platform can validate against before
+  it calls the product: a typed `fields` list (`name`, `type`, `required`, plus `pattern` or
+  `maxLength`), a `naturalKey` lookup (`lookupPath`, `lookupQuery`, `foundPath`, `field`) that makes a
+  repeated create resolve to the existing record, and `maxPerHour: 60`:
+  - `D02-01` `contacts.write` — `email` (required, address pattern), `firstname`, `lastname`,
+    `company`; keyed on `email` through `/api/contacts`.
+  - `D06-01` `activities.write` — `description` (required, at most 2000 characters), `allocated_to`,
+    `priority` (`Low|Medium|High`), `date` (`YYYY-MM-DD`); keyed on `description` through
+    `/api/resource/ToDo`.
+  - `D09-01` `projects.write` — `name` (required, at most 255 characters), `identifier` (required,
+    `^[a-z0-9][a-z0-9_-]{1,62}$`), `description` (at most 4096 characters); keyed on `identifier`
+    through `/api/v3/projects`.
+- `D09-01` — a new `projects.write` operation, "Create project" (`POST /api/v3/projects`), which turns
+  a new opportunity into a project and is the operation carrying the write contract above. The entry
+  now declares four operations instead of three.
+
+### Changed
+
+- Operation metadata corrected so that each label describes the single action its path and method
+  perform:
+  - `D01-01` — `contacts.write` "Create or update contact" → "Create contact", linking the contact to
+    an existing account; `opportunities.write` "Update opportunity stage" → "Create opportunity",
+    creating a deal at its first pipeline stage and now recording `POST /api/v1/Opportunity` (the
+    operation previously had no `path` or `method`).
+  - `D02-01` — `contacts.write` "Create or update contact" → "Create contact", with its path moved
+    from `/api/contacts` to `/api/contacts/new`; the description now reads as adding a lead with its
+    name, email and source attribution.
+  - `D07-01` — `leave.read` "Read leave balances" → "Read leave requests", now recording
+    `GET /web/index.php/api/v2/leave/leave-requests` and describing employee, type, dates and
+    approval state; `leave.write` now records `POST` on the same path.
+- `.gitignore` — `instances/` added, keeping a local deployment tree out of the repository.
+
+No product version, image reference or digest changes in this release.
+
 ## [2026.11.2]
 
 ### Changed
@@ -56,5 +95,6 @@ Release tags carry a `catalog-` prefix, and the major component is the release y
   - `D09-01` — OpenProject 17.9.6 (`openproject/openproject:17.9.6`, pinned by digest)
   - `D11-01` — Metabase 0.65.2 (`metabase/metabase:v0.65.2`, with a PostgreSQL 18)
 
-[Unreleased]: https://github.com/orbivort/seamnex-catalog/compare/catalog-2026.11.2...HEAD
+[Unreleased]: https://github.com/orbivort/seamnex-catalog/compare/catalog-2026.12.0...HEAD
+[2026.12.0]: https://github.com/orbivort/seamnex-catalog/compare/catalog-2026.11.2...catalog-2026.12.0
 [2026.11.2]: https://github.com/orbivort/seamnex-catalog/compare/catalog-2026.11.1...catalog-2026.11.2

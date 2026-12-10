@@ -69,6 +69,43 @@
         "description": "Record hours against a work package.",
         "path": "/api/v3/time_entries",
         "method": "POST"
+      },
+      {
+        "id": "projects.write",
+        "label": "Create project",
+        "mode": "write",
+        "description": "Create a project from a new opportunity.",
+        "path": "/api/v3/projects",
+        "method": "POST",
+        "write": {
+          "fields": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true,
+              "maxLength": 255
+            },
+            {
+              "name": "identifier",
+              "type": "string",
+              "required": true,
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$"
+            },
+            {
+              "name": "description",
+              "type": "string",
+              "required": false,
+              "maxLength": 4096
+            }
+          ],
+          "naturalKey": {
+            "lookupPath": "/api/v3/projects",
+            "lookupQuery": "filters=[{\"name_and_identifier\":{\"operator\":\"=\",\"values\":[\"{identifier}\"]}}]",
+            "foundPath": "_embedded.elements.0.id",
+            "field": "identifier"
+          },
+          "maxPerHour": 60
+        }
       }
     ],
     "eventModes": [
