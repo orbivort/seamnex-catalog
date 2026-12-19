@@ -1,0 +1,90 @@
+# Vendored render set — D06-02 Dolibarr 24.0.4
+#
+# Dolibarr needs a MySQL/MariaDB schema to serve anything beyond its installer. The catalog entry
+# declares `database` as a dependency; this file adds the MariaDB service the official image's
+# embedded first-boot installer expects.
+#
+# Deviations from the upstream distribution (README.md has the longer version):
+#   1. the application service pulls the official `dolibarr/dolibarr:24.0.4` image directly from
+#      Docker Hub, pinned by tag and digest. No local build is performed. Upstream ships no runtime
+#      Compose definition for the official image, so the image's own `docker-run.sh` performs the
+#      first-boot configuration, schema installation and later upgrades before starting Apache;
+#   2. the database service is added here: `mariadb:11.4.14` with a named volume and a healthcheck.
+#      It pre-creates an empty schema and the application account, and the Dolibarr installer then
+#      creates its tables inside it;
+#   3. only `/var/www/documents` and `/var/www/html/custom` are mounted. Mounting the application
+#      tree would shadow the installed product with an empty volume on every first run.
+name: dolibarr
+
+services:
+  dolibarr-db:
+    image: mariadb:11.4.14@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    environment:
+      # No fallback on purpose: `${...:-root}` is the kind of default that makes every instance of
+      # every product share a superuser password. The catalog entry declares this variable required.
+      MARIADB_ROOT_PASSWORD: ${DOLI_DATABASE_ROOT_PASSWORD:?DOLI_DATABASE_ROOT_PASSWORD must be supplied}
+      # The database sidecar creates the empty schema and the application account; it does not set
+      # up Dolibarr's tables, which the application installer creates on its first boot.
+      MARIADB_DATABASE: ${DOLI_DB_NAME:-dolibarr}
+      MARIADB_USER: ${DOLI_DB_USER:-dolibarr}
+      MARIADB_PASSWORD: ${DOLI_DB_PASSWORD:?DOLI_DB_PASSWORD must be supplied}
+    volumes:
+      - dolibarr-db:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  dolibarr:
+    # Official Dolibarr Apache image, published by the Dolibarr foundation on Docker Hub. The
+    # service pulls the registry image directly and declares no `build:`; the platform enforces the
+    # reviewed digest recorded in catalog/D06-02.json.
+    image: dolibarr/dolibarr:24.0.4@sha256:59b09a17550232765a92c4128dac21204c47d72fbf1a4dd4389d36ddef352fe4
+    environment:
+      DOLI_DB_HOST: ${DOLI_DB_HOST:-dolibarr-db}
+      DOLI_DB_HOST_PORT: ${DOLI_DB_PORT:-3306}
+      DOLI_DB_NAME: ${DOLI_DB_NAME:-dolibarr}
+      DOLI_DB_USER: ${DOLI_DB_USER:-dolibarr}
+      DOLI_DB_PASSWORD: ${DOLI_DB_PASSWORD:?DOLI_DB_PASSWORD must be supplied}
+      DOLI_URL_ROOT: ${DOLI_URL_ROOT:?DOLI_URL_ROOT must be supplied}
+      DOLI_ADMIN_LOGIN: ${DOLI_ADMIN_LOGIN:-admin}
+      DOLI_ADMIN_PASSWORD: ${DOLI_ADMIN_PASSWORD:?DOLI_ADMIN_PASSWORD must be supplied}
+      # Written into conf.php as the instance-unique encryption/cookie salt. It is required so no
+      # instance falls back to the public `myinstanceuniquekey` default baked into docker-run.sh.
+      DOLI_INSTANCE_UNIQUE_ID: ${DOLI_INSTANCE_UNIQUE_ID:?DOLI_INSTANCE_UNIQUE_ID must be supplied}
+      DOLI_COMPANY_NAME: ${DOLI_COMPANY_NAME:-Example GmbH}
+      DOLI_COMPANY_COUNTRYCODE: ${DOLI_COMPANY_COUNTRYCODE:-DE}
+      DOLI_ENABLE_MODULES: ${DOLI_ENABLE_MODULES:-Societe,Facture,Commande,Fournisseur,Product,Stock,Projet,Agenda,Api}
+      # Fixed production choices: install automatically with no demo data, and keep Dolibarr's
+      # password authentication local (the platform edge only gates access to the route).
+      DOLI_DB_TYPE: mysqli
+      DOLI_AUTH: dolibarr
+      DOLI_PROD: '1'
+      DOLI_INSTALL_AUTO: '1'
+      DOLI_INIT_DEMO: '0'
+    depends_on:
+      dolibarr-db:
+        condition: service_healthy
+    # The application's own port. The platform rewrites `ports:` into `expose:` and asserts zero
+    # published ports immediately before apply, so the route never depends on a host binding.
+    expose: ['80']
+    volumes:
+      - dolibarr-documents:/var/www/documents
+      - dolibarr-custom:/var/www/html/custom
+    healthcheck:
+      # A socket check, not an HTTP check: the entrypoint finishes installing the schema before it
+      # execs Apache, and Apache answers only once the container is ready to serve requests.
+      test: ['CMD', 'php', '-r', "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+      interval: 20s
+      timeout: 10s
+      retries: 30
+      start_period: 600s
+    restart: unless-stopped
+
+volumes:
+  dolibarr-documents:
+  dolibarr-custom:
+  dolibarr-db:

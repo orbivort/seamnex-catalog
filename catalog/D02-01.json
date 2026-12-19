@@ -1,0 +1,145 @@
+{
+  "key": "D02-01",
+  "domain": "Marketing & Lead Generation",
+  "cluster": "Revenue & Customer",
+  "product": "Mautic",
+  "description": "Open-source marketing automation for a 5-100 person team: segments, campaigns, landing pages, lead scoring and e-mail journeys sent through the operator's own mail infrastructure.",
+  "repoUrl": "https://github.com/mautic/mautic",
+  "licenseId": "GPL-3.0",
+  "stack": "PHP / MySQL",
+  "imageRef": "mautic/mautic:7.2.4-apache",
+  "imageDigest": "sha256:b163d05f9e87abff2696a948d23197699acaac0593a1a5cd9ca02ca872a2cb99",
+  "upstream": {
+    "currentVersion": "7.2.4",
+    "latestVersion": "7.2.4",
+    "advisory": null,
+    "releaseUrl": "https://github.com/mautic/mautic/releases",
+    "checkedAt": "2026-12-18T02:40:00Z"
+  },
+  "guaranteeClass": "fa_gate",
+  "authMethod": "Proxy gate only - Mautic keeps its own login (no SAML in the free core; no OIDC is configured by this render set)",
+  "packaging": "compose",
+  "packagingSource": "vendored Compose render set (platform/upstream/D02-01) over the official mautic/mautic:7.2.4-apache image pulled from Docker Hub, with an inline first-boot bootstrap Compose config and the MariaDB service the installer needs",
+  "primaryInstanceId": null,
+  "sharedWith": [],
+  "httpPort": 80,
+  "resources": {
+    "cpu": 2,
+    "memoryMb": 2048,
+    "diskMb": 20480
+  },
+  "dependencies": ["database", "worker"],
+  "volumes": [
+    {
+      "name": "mautic-config",
+      "mountPath": "/var/www/html/config",
+      "quotaMb": 1024
+    },
+    {
+      "name": "mautic-media",
+      "mountPath": "/var/www/html/docroot/media",
+      "quotaMb": 8192
+    },
+    {
+      "name": "mautic-logs",
+      "mountPath": "/var/www/html/var/logs",
+      "quotaMb": 2048
+    },
+    {
+      "name": "mautic-db",
+      "mountPath": "/var/lib/mysql",
+      "quotaMb": 8192
+    }
+  ],
+  "integration": {
+    "apiBaseUrl": "https://mautic.seamnex.local/api",
+    "authMethod": "HTTP basic / OAuth2 against a Mautic API user",
+    "guaranteeClassVerified": "fa_gate",
+    "operationInventory": [
+      {
+        "id": "contacts.read",
+        "label": "Read contacts",
+        "mode": "read",
+        "description": "List and fetch contacts with their segment memberships and consent fields.",
+        "path": "/api/contacts",
+        "method": "GET"
+      },
+      {
+        "id": "contacts.write",
+        "label": "Create contact",
+        "mode": "write",
+        "description": "Add a lead with its name, email and source attribution.",
+        "path": "/api/contacts/new",
+        "method": "POST",
+        "write": {
+          "fields": [
+            {
+              "name": "email",
+              "type": "string",
+              "required": true,
+              "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+            },
+            {
+              "name": "firstname",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            },
+            {
+              "name": "lastname",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            },
+            {
+              "name": "company",
+              "type": "string",
+              "required": false,
+              "maxLength": 255
+            }
+          ],
+          "naturalKey": {
+            "lookupPath": "/api/contacts",
+            "lookupQuery": "where[0][col]=email&where[0][expr]=eq&where[0][val]={email}",
+            "foundPath": "contacts.*.id",
+            "field": "email"
+          },
+          "maxPerHour": 60
+        }
+      },
+      {
+        "id": "segments.read",
+        "label": "Read segments",
+        "mode": "read",
+        "description": "List segments and their member counts.",
+        "path": "/api/segments",
+        "method": "GET"
+      }
+    ],
+    "eventModes": [
+      {
+        "mode": "webhook",
+        "label": "Contact and campaign events"
+      },
+      {
+        "mode": "poll",
+        "label": "Poll for new contacts and form submissions",
+        "minimumIntervalMinutes": 15
+      }
+    ],
+    "credentialGranularity": "account",
+    "sessionMaxMinutes": 480,
+    "sloSupported": false,
+    "verifiedBy": "Platform Administrator",
+    "verifiedAt": "2026-11-01T01:00:00Z",
+    "nextReviewAt": "2027-01-31T01:00:00Z",
+    "stale": false
+  },
+  "owner": {
+    "name": "Platform Administrator",
+    "team": "Platform Operations"
+  },
+  "notes": "Campaign and segment mail is sent from a second container running the cron role; a web container alone renders the product but sends nothing. Deliverability (SPF, DKIM, DMARC) is an operator responsibility, not a platform one. The render set is a vendored Compose project — the official mautic/mautic:7.2.4-apache image from Docker Hub plus the MariaDB service the installer needs — and no image is built locally. The official image ships Mautic uninstalled and starts Apache without an installer, so the render set adds an inline Compose config (mautic-bootstrap, mounted at /usr/local/bin/seamnex-bootstrap.sh and used as the entrypoint on both the web and cron services) that runs the product's own CLI installer once on first boot from the declared MAUTIC_* environment, keyed on config/local.php; restarts skip the install. `imageRef` is the official tag the definition runs and `imageDigest` is the OCI index digest resolved from Docker Hub on 2026-12-18; both are pinned by tag and digest in the Compose file. Identity is gate-only: the edge protects the route and the product keeps its own login.",
+  "deviation": "Upstream `mautic/mautic` ships a Dockerfile but no Compose file, and its Docker distribution starts Apache with the product *uninstalled*. Four deliberate changes, recorded row by row in platform/upstream/D02-01/README.md: (1) the vendored Compose file pulls the official image `mautic/mautic:7.2.4-apache` from Docker Hub, pinned by tag and digest, instead of building locally; an inline Compose config `mautic-bootstrap` is mounted at `/usr/local/bin/seamnex-bootstrap.sh` and used as the entrypoint override on the web and cron services, running `bin/console mautic:install` once on first boot before the image's own `/entrypoint.sh`, with `config/local.php` as the marker that keeps a restart from reinstalling; (2) a MariaDB service is added, because the catalog has always declared `database` as a dependency and without it the product reached its own error page; (3) the cron container is kept, because campaigns and segments are sent by scheduled commands, so a web container alone renders a product that never sends a mail; (4) `ports:` is written as `expose:` — the platform publishes no host port and the edge reaches the container on the instance network.",
+  "verifiedAt": "2026-11-01T01:00:00Z"
+}

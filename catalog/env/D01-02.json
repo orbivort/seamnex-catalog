@@ -1,0 +1,143 @@
+{
+  "format": "env-schema/v1",
+  "entryKey": "D01-02",
+  "appliesTo": {
+    "imageRef": "webkul/krayin:2.2.0"
+  },
+  "variables": [
+    {
+      "name": "KRAYIN_APP_URL",
+      "purpose": "Public base URL at which Krayin is reached, written to the application `.env` on every start and used by Laravel for redirects, absolute links and the Secure-cookie decision. With the platform edge terminating TLS this must be the published HTTPS route including the edge port (`https://krayin.seamnex.localhost:8443` on the development edge), with no trailing slash or path. A plain `http://` value is accepted for local development only and disables the Secure cookie flag.",
+      "type": "url",
+      "required": true,
+      "defaultValue": "https://krayin-crm.seamnex.localhost:8443",
+      "constraint": "Absolute http(s) URL with host, no trailing slash, path, query or fragment",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "pattern": "^https?://[^/?#\\s]+$",
+        "patternDescription": "an absolute http(s) URL with a host and no trailing slash, path, query or fragment"
+      }
+    },
+    {
+      "name": "KRAYIN_APP_KEY",
+      "purpose": "Laravel application encryption key written to `APP_KEY` on every start. The official image ships a public key, so this must be freshly generated for the instance: run `php artisan key:generate --show` or prefix `base64:` to the standard base64 encoding of 32 cryptographically random bytes. Changing it makes existing encrypted values and sessions unreadable.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "Exactly 51 characters: `base64:` followed by 44 base64 characters encoding 32 random bytes",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 51,
+        "maxLength": 51,
+        "pattern": "^base64:[A-Za-z0-9+/]{43}=$",
+        "patternDescription": "`base64:` followed by the standard base64 encoding of exactly 32 bytes"
+      }
+    },
+    {
+      "name": "KRAYIN_APP_TIMEZONE",
+      "purpose": "PHP/IANA timezone identifier written to `APP_TIMEZONE` on every start and used for dates and times displayed by Krayin. The render set defaults to `UTC`; set a team-local zone such as `Asia/Shanghai` only when that is what operators expect to see. An empty value is normalised to `UTC` by the bootstrap.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "UTC",
+      "constraint": "Recognised PHP/IANA timezone identifier such as `UTC` or `Asia/Shanghai` (the bootstrap validates it against PHP's timezone list)",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$",
+        "patternDescription": "an IANA timezone identifier using letters, digits, underscore, plus, dot and slash"
+      }
+    },
+    {
+      "name": "KRAYIN_DB_ROOT_PASSWORD",
+      "purpose": "Password for the bundled MySQL `root` account, consumed only by the bootstrap helper. On a first boot with the image's untouched datadir the helper briefly starts a private socket-only MySQL instance and sets the root password to this value; on later starts it must authenticate with this value to open the existing datadir. The helper then shuts that temporary instance down before supervisord starts the normal MySQL service. This setting is not a rotation mechanism: changing it after first boot does not change the stored root password and makes bootstrap fail until the original credential is restored. Store it in the platform secret store and keep it with any backup of `krayin-db`; it is never defaulted.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16-256 printable non-space ASCII characters; must differ from KRAYIN_DB_PASSWORD; must remain the existing root credential after first boot",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 256,
+        "pattern": "^[!-~]+$",
+        "patternDescription": "printable non-space ASCII characters only"
+      }
+    },
+    {
+      "name": "KRAYIN_DB_PASSWORD",
+      "purpose": "Password of the `krayin` MySQL application account, written to `DB_PASSWORD` in `.env` and set on the bundled MySQL on every start. The helper rotates the accounts `'krayin'@'127.0.0.1'` and `'krayin'@'localhost'` to this value before the normal services start, so the declared secret and a preserved data volume stay in step. Store it in the platform secret store; it has no default.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16-256 printable non-space ASCII characters; must differ from KRAYIN_DB_ROOT_PASSWORD",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 256,
+        "pattern": "^[!-~]+$",
+        "patternDescription": "printable non-space ASCII characters only"
+      }
+    },
+    {
+      "name": "KRAYIN_ADMIN_NAME",
+      "purpose": "Display name of the initial Krayin administrator (`users.id = 1`). The bootstrap applies it only while that account still carries the shipped factory password; after an operator changes the password the account is left untouched and this value is ignored until reset inside Krayin. Leading and trailing whitespace is stripped.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "Platform Administrator",
+      "constraint": "1-255 bytes after trimming; must contain a non-whitespace character",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "\\S",
+        "patternDescription": "contains at least one non-whitespace character"
+      }
+    },
+    {
+      "name": "KRAYIN_ADMIN_EMAIL",
+      "purpose": "Email address and login of the initial Krayin administrator (`users.id = 1`). The bootstrap applies it only while the factory password `admin123` still verifies; after a real password is set the admin account is never overwritten from the environment. Use a monitored mailbox, because Krayin also addresses account and system notices here.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "crm.admin@example.com",
+      "constraint": "Valid email address of at most 255 bytes after trimming",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "maxLength": 255,
+        "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+        "patternDescription": "an email address such as crm.admin@example.com"
+      }
+    },
+    {
+      "name": "KRAYIN_ADMIN_PASSWORD",
+      "purpose": "Password for the initial Krayin administrator (`users.id = 1`). The bootstrap replaces the shipped demo password only while the stored hash still verifies as the factory password `admin123`; an already-changed administrator password is never reset. Store it in the platform secret store and give it to the operator for first login. The shipped default and non-ASCII or whitespace-containing passwords are refused.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "12-72 printable non-space ASCII characters; not the shipped default `admin123`",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 12,
+        "maxLength": 72,
+        "pattern": "^[!-~]+$",
+        "patternDescription": "12-72 printable non-space ASCII characters",
+        "disallow": [
+          "admin123"
+        ]
+      }
+    }
+  ]
+}

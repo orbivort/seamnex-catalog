@@ -1,0 +1,219 @@
+{
+  "format": "env-schema/v1",
+  "entryKey": "D06-02",
+  "appliesTo": {
+    "imageRef": "dolibarr/dolibarr:24.0.4"
+  },
+  "variables": [
+    {
+      "name": "DOLI_URL_ROOT",
+      "purpose": "Public base URL at which Dolibarr is reached, written into `/var/www/html/conf/conf.php` as `$dolibarr_main_url_root` when the container starts without a configuration file. Dolibarr derives its absolute links, redirects and generated document URLs from it, and the edge must forward `X-Forwarded-Proto: https` so `isHTTPS()` also treats the request as HTTPS for Secure session cookies. With the platform edge terminating TLS this must be the published HTTPS route including the edge port (`https://dolibarr.seamnex.localhost:8443` on the development edge), with no trailing slash, path, query or fragment. Recreate the container (reconfigure) after changing it so `conf.php` is regenerated; a plain restart keeps the existing file.",
+      "type": "url",
+      "required": true,
+      "defaultValue": "https://dolibarr.seamnex.localhost:8443",
+      "constraint": "Absolute http(s) URL with a host and optional port, no trailing slash, path, query or fragment",
+      "rule": {
+        "pattern": "^https?://[^/?#\\s]+$",
+        "patternDescription": "an absolute http(s) URL with a host and no trailing slash, path, query or fragment"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_DB_HOST",
+      "purpose": "Host of the MariaDB server Dolibarr connects to, written into `conf.php` as `$dolibarr_main_db_host`. The render set ships that server as the `dolibarr-db` service, so the default is the service name; override it only to point at a database the platform does not manage, in which case the sidecar is bypassed.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "dolibarr-db",
+      "constraint": "Hostname or IPv4 address reachable from the application container, without a scheme, port or path",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+        "patternDescription": "a host name or IPv4 address, without a scheme, port or path"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "DOLI_DB_PORT",
+      "purpose": "TCP port of that MariaDB server, written into `conf.php` as `$dolibarr_main_db_port`. 3306 is what the bundled MariaDB container listens on.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "3306",
+      "constraint": "1–65535",
+      "rule": {
+        "pattern": "^[0-9]{1,5}$",
+        "patternDescription": "a whole TCP port number, 1–65535"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "DOLI_DB_NAME",
+      "purpose": "Identifier of the database Dolibarr installs its tables into. On first start the MariaDB sidecar creates this empty schema and the Dolibarr installer writes its tables into it. It is fixed at deployment creation: changing it after `dolibarr-db` is initialised leaves the sidecar with the old schema while the application looks for a new one, so use a new deployment or restore the original value.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "dolibarr",
+      "constraint": "Letters, digits and underscores only, at most 64 characters",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_]+$",
+        "patternDescription": "letters, digits and underscores only",
+        "maxLength": 64
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "DOLI_DB_USER",
+      "purpose": "Application database account used by Dolibarr and created with grants on `DOLI_DB_NAME` by the MariaDB sidecar on first database initialisation. A profile may change it before deployment; an instance may not, because the account is created once and changing this value afterwards would leave the application unable to authenticate.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "dolibarr",
+      "constraint": "Letters, digits and underscores only, at most 32 characters",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_]+$",
+        "patternDescription": "letters, digits and underscores only",
+        "maxLength": 32
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_only"
+    },
+    {
+      "name": "DOLI_DB_PASSWORD",
+      "purpose": "Password of the `DOLI_DB_USER` application account, written into `conf.php` and passed to the MariaDB sidecar as `MARIADB_PASSWORD`. The database sidecar sets the account password only when the `dolibarr-db` volume is first initialised; changing this value later does not rotate the MariaDB account, and the application then fails to connect until the original value is restored or the account is altered manually. Stored in the platform secret store and injected at apply time; no default.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16–128 characters, letters, digits and ._~@%+=:,/- only, with at least one letter and one digit; choose independently of DOLI_DATABASE_ROOT_PASSWORD",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9._~@%+=:,/-]+$",
+        "patternDescription": "16–128 characters using letters, digits and ._~@%+=:,/- with at least one letter and one digit"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_DATABASE_ROOT_PASSWORD",
+      "purpose": "MariaDB superuser password, read only by the `dolibarr-db` sidecar as `MARIADB_ROOT_PASSWORD`; the Dolibarr application does not use it. The sidecar sets the root password on first initialisation of `dolibarr-db`; changing this value later does not rotate the root account (use the original credential or reset the volume). Required because the database container has no fallback and an unset value leaves it refusing to start.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16–128 characters, letters, digits and ._~@%+=:,/- only, with at least one letter and one digit; choose independently of DOLI_DB_PASSWORD",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9._~@%+=:,/-]+$",
+        "patternDescription": "16–128 characters using letters, digits and ._~@%+=:,/- with at least one letter and one digit"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_ADMIN_LOGIN",
+      "purpose": "Login of the first Dolibarr SuperAdmin account created by the image's first-boot installer. Read only during first database installation; later accounts and logins are managed inside Dolibarr. The value is inserted into SQL by the image script, so the allowed character set is deliberately narrow.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "admin",
+      "constraint": "1–50 characters: letters, digits, dot, underscore, hyphen or @",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 50,
+        "pattern": "^[A-Za-z0-9._@-]+$",
+        "patternDescription": "letters, digits, dot, underscore, hyphen or @"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_ADMIN_PASSWORD",
+      "purpose": "Password of that first SuperAdmin, read only by the first-boot installer and stored in the database as an MD5 hash. On an existing instance a restart or reconfigure skips database initialization, so changing this environment value does not rotate the password; change it inside Dolibarr instead. It is the initial break-glass credential, so it is required and never defaulted.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "12–128 characters, letters, digits and ._~@%+=:,/- only, with at least one letter and one digit",
+      "rule": {
+        "minLength": 12,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9._~@%+=:,/-]+$",
+        "patternDescription": "12–128 characters using letters, digits and ._~@%+=:,/- with at least one letter and one digit"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_INSTANCE_UNIQUE_ID",
+      "purpose": "Instance-unique secret written into `conf.php` as `$dolibarr_main_instance_unique_id`, used by Dolibarr as the encryption and session-cookie salt fallback. It is required so no deployment falls back to the public `myinstanceuniquekey` value baked into the image's `docker-run.sh`. Keep it stable across redeploys and backups: changing it makes previously encrypted values and existing session cookies unreadable. Generate a fresh value per instance, for example with `openssl rand -hex 32`.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "24–128 characters: letters, digits, dot, underscore, tilde or hyphen; generated per instance and persisted",
+      "rule": {
+        "minLength": 24,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._~-]+$",
+        "patternDescription": "letters, digits, dot, underscore, tilde or hyphen"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_COMPANY_NAME",
+      "purpose": "Company name stored as the instance's organisation by the first-boot installer and printed on generated business documents. Read only during first database installation; rename the company inside Dolibarr afterwards. The default is only the reference deployment value, so an operator should set the real name before deploying.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "Example GmbH",
+      "constraint": "1–128 characters, containing at least one non-whitespace character",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "\\S",
+        "patternDescription": "at least one non-whitespace character"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_COMPANY_COUNTRYCODE",
+      "purpose": "ISO 3166-1 alpha-2 country code of the organisation, looked up in Dolibarr's country table during first database installation; an unknown code is logged as `Unable to find country` and leaves the default country unset. The Dolibarr Docker helper also activates the modules that country requires. Use `DE`, not `Germany`.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "DE",
+      "constraint": "Two uppercase ISO 3166-1 alpha-2 letters (for example DE, FR, GB, US)",
+      "rule": {
+        "pattern": "^[A-Z]{2}$",
+        "patternDescription": "two uppercase letters"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "DOLI_ENABLE_MODULES",
+      "purpose": "Comma-separated Dolibarr module names, without the `mod` prefix and with the case the product uses (for example `Product`, not `Produit`). The first-boot installer activates each module once when the database is initialised; `modUser` is always enabled automatically. The default enables the core CRM/ERP modules and `Api`, which turns on the REST API used by the integration inventory. Unknown names log `FAILED` and installation continues; after first boot, enable or disable modules in Dolibarr's setup UI, because changing this value does not re-run module activation on an existing database.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "Societe,Facture,Commande,Fournisseur,Product,Stock,Projet,Agenda,Api",
+      "constraint": "Comma-separated module names matching ^[A-Z][A-Za-z0-9_]*$, at most 512 characters, case-sensitive and without the mod prefix",
+      "rule": {
+        "maxLength": 512,
+        "pattern": "^[A-Z][A-Za-z0-9_]*(?:,[A-Z][A-Za-z0-9_]*)*$",
+        "patternDescription": "comma-separated module names each starting with an uppercase letter and containing letters, digits or underscores"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    }
+  ]
+}

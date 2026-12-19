@@ -1,0 +1,221 @@
+# Vendored render set — D11-02 Redash 26.9.0
+#
+# Redash needs a PostgreSQL metadata database and a Redis queue/cache to serve anything beyond a
+# blank error page, and its official production layout runs the web server, scheduler and three
+# queue-worker groups from one image. The catalog entry declares `database`, `cache` and `worker`
+# as dependencies; this file provides all of them as separate services on the instance network.
+#
+# Provenance: the application image is the official `redash/redash:26.9.0` published by the Redash
+# project on Docker Hub, pinned by tag and digest. No local image is built. The layout follows the
+# official production template in `getredash/setup` (`data/compose.yaml`).
+#
+# Deviations from the upstream distribution (README.md has the longer version):
+#   1. the application image is pulled directly from Docker Hub instead of built from the upstream
+#      Dockerfile; all five Redash services use the same pinned digest;
+#   2. the upstream `nginx` reverse proxy is omitted: the platform edge terminates TLS and owns
+#      ingress, and routes directly to the `redash` service on container port 5000;
+#   3. `ports:` is written as `expose:` because the platform never publishes a host port;
+#   4. the sidecars are official multi-architecture images pinned by tag and digest:
+#      `postgres:17.12-alpine` (Redash's official setup keeps the metadata database on PostgreSQL 17)
+#      and `redis:7.4.12-alpine` (queue/cache only, no persistence);
+#   5. schema initialisation is folded into the `redash` entrypoint because the platform cannot
+#      keep a one-shot service in `running`: it runs `manage.py database create_tables` (a no-op on
+#      an existing schema) and `manage.py db upgrade` before starting the image's server role. The
+#      scheduler and worker services wait for the `redash` healthcheck before they start.
+name: redash
+
+services:
+  redash-db:
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_DB: ${REDASH_DB_NAME:-redash}
+      POSTGRES_USER: ${REDASH_DB_USER:-redash}
+      # No fallback on purpose: an unset value must stop the deployment, not create a database with
+      # a shared password. The catalog entry declares this variable required and secret.
+      POSTGRES_PASSWORD: ${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}
+    volumes:
+      - redash-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  redash-redis:
+    # Official Redis Alpine image. Redash stores only RQ job queues, cache entries and rate-limit
+    # counters here, so persistence is disabled and the container is disposable; the durable state
+    # (saved queries, dashboards, query results) lives in PostgreSQL.
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  redash:
+    # Official Redash image, published by the Redash project on Docker Hub. The service pulls the
+    # registry image directly and declares no `build:`; the platform enforces the reviewed digest
+    # recorded in catalog/D11-02.json.
+    image: redash/redash:26.9.0@sha256:fced015dbdb8bf171cbffe73e7841c9331c088b0fbf9542427cf4e72daa7f3c3
+    # `create_tables` creates the schema only when the database is empty and stamps the migration
+    # head; `db upgrade` then applies any outstanding migrations. Both are safe on every start, so
+    # a container restart or a version bump initializes the database before gunicorn answers.
+    entrypoint: ['/bin/bash', '-c']
+    command:
+      - |
+        set -euo pipefail
+        /app/manage.py database create_tables
+        /app/manage.py db upgrade
+        exec /app/bin/docker-entrypoint server
+    environment:
+      REDASH_HOST: ${REDASH_HOST:?REDASH_HOST must be supplied}
+      REDASH_DATABASE_URL: postgresql://${REDASH_DB_USER:-redash}:${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}@${REDASH_DB_HOST:-redash-db}:${REDASH_DB_PORT:-5432}/${REDASH_DB_NAME:-redash}
+      REDASH_REDIS_URL: redis://${REDASH_REDIS_HOST:-redash-redis}:${REDASH_REDIS_PORT:-6379}/0
+      REDASH_COOKIE_SECRET: ${REDASH_COOKIE_SECRET:?REDASH_COOKIE_SECRET must be supplied}
+      REDASH_SECRET_KEY: ${REDASH_SECRET_KEY:?REDASH_SECRET_KEY must be supplied}
+      REDASH_LOG_LEVEL: ${REDASH_LOG_LEVEL:-INFO}
+      REDASH_WEB_WORKERS: ${REDASH_WEB_WORKERS:-4}
+      REDASH_GUNICORN_TIMEOUT: ${REDASH_GUNICORN_TIMEOUT:-60}
+      # Redash's ProxyFix trusts only X-Forwarded-For and Host, not X-Forwarded-Proto; enabling
+      # HTTPS enforcement behind the plain-HTTP internal hop would redirect every request.
+      REDASH_ENFORCE_HTTPS: ${REDASH_ENFORCE_HTTPS:-false}
+      REDASH_ENFORCE_CSRF: 'true'
+      REDASH_MAIL_SERVER: ${REDASH_MAIL_SERVER:-localhost}
+      REDASH_MAIL_PORT: ${REDASH_MAIL_PORT:-25}
+      REDASH_MAIL_USE_TLS: ${REDASH_MAIL_USE_TLS:-false}
+      REDASH_MAIL_USE_SSL: ${REDASH_MAIL_USE_SSL:-false}
+      REDASH_MAIL_USERNAME: ${REDASH_MAIL_USERNAME:-}
+      REDASH_MAIL_PASSWORD: ${REDASH_MAIL_PASSWORD:-}
+      REDASH_MAIL_DEFAULT_SENDER: ${REDASH_MAIL_DEFAULT_SENDER:-redash@example.com}
+      PYTHONUNBUFFERED: '0'
+    depends_on:
+      redash-db:
+        condition: service_healthy
+      redash-redis:
+        condition: service_healthy
+    # The container's own HTTP port. The platform rewrites `ports:` into `expose:` and asserts zero
+    # published ports immediately before apply, so the route never depends on a host binding.
+    expose: ['5000']
+    healthcheck:
+      # `/ping` is Redash's unauthenticated liveness endpoint and returns `PONG.` only once the
+      # Flask app is serving, which is after schema initialization has completed.
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:5000/ping']
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
+    restart: unless-stopped
+
+  redash-scheduler:
+    image: redash/redash:26.9.0@sha256:fced015dbdb8bf171cbffe73e7841c9331c088b0fbf9542427cf4e72daa7f3c3
+    command: ['scheduler']
+    environment:
+      REDASH_HOST: ${REDASH_HOST:?REDASH_HOST must be supplied}
+      REDASH_DATABASE_URL: postgresql://${REDASH_DB_USER:-redash}:${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}@${REDASH_DB_HOST:-redash-db}:${REDASH_DB_PORT:-5432}/${REDASH_DB_NAME:-redash}
+      REDASH_REDIS_URL: redis://${REDASH_REDIS_HOST:-redash-redis}:${REDASH_REDIS_PORT:-6379}/0
+      REDASH_COOKIE_SECRET: ${REDASH_COOKIE_SECRET:?REDASH_COOKIE_SECRET must be supplied}
+      REDASH_SECRET_KEY: ${REDASH_SECRET_KEY:?REDASH_SECRET_KEY must be supplied}
+      REDASH_LOG_LEVEL: ${REDASH_LOG_LEVEL:-INFO}
+      REDASH_ENFORCE_HTTPS: ${REDASH_ENFORCE_HTTPS:-false}
+      REDASH_ENFORCE_CSRF: 'true'
+      REDASH_MAIL_SERVER: ${REDASH_MAIL_SERVER:-localhost}
+      REDASH_MAIL_PORT: ${REDASH_MAIL_PORT:-25}
+      REDASH_MAIL_USE_TLS: ${REDASH_MAIL_USE_TLS:-false}
+      REDASH_MAIL_USE_SSL: ${REDASH_MAIL_USE_SSL:-false}
+      REDASH_MAIL_USERNAME: ${REDASH_MAIL_USERNAME:-}
+      REDASH_MAIL_PASSWORD: ${REDASH_MAIL_PASSWORD:-}
+      REDASH_MAIL_DEFAULT_SENDER: ${REDASH_MAIL_DEFAULT_SENDER:-redash@example.com}
+      PYTHONUNBUFFERED: '0'
+    depends_on:
+      redash:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redash-scheduled-worker:
+    image: redash/redash:26.9.0@sha256:fced015dbdb8bf171cbffe73e7841c9331c088b0fbf9542427cf4e72daa7f3c3
+    command: ['worker']
+    environment:
+      REDASH_HOST: ${REDASH_HOST:?REDASH_HOST must be supplied}
+      REDASH_DATABASE_URL: postgresql://${REDASH_DB_USER:-redash}:${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}@${REDASH_DB_HOST:-redash-db}:${REDASH_DB_PORT:-5432}/${REDASH_DB_NAME:-redash}
+      REDASH_REDIS_URL: redis://${REDASH_REDIS_HOST:-redash-redis}:${REDASH_REDIS_PORT:-6379}/0
+      REDASH_COOKIE_SECRET: ${REDASH_COOKIE_SECRET:?REDASH_COOKIE_SECRET must be supplied}
+      REDASH_SECRET_KEY: ${REDASH_SECRET_KEY:?REDASH_SECRET_KEY must be supplied}
+      REDASH_LOG_LEVEL: ${REDASH_LOG_LEVEL:-INFO}
+      REDASH_ENFORCE_HTTPS: ${REDASH_ENFORCE_HTTPS:-false}
+      REDASH_ENFORCE_CSRF: 'true'
+      REDASH_MAIL_SERVER: ${REDASH_MAIL_SERVER:-localhost}
+      REDASH_MAIL_PORT: ${REDASH_MAIL_PORT:-25}
+      REDASH_MAIL_USE_TLS: ${REDASH_MAIL_USE_TLS:-false}
+      REDASH_MAIL_USE_SSL: ${REDASH_MAIL_USE_SSL:-false}
+      REDASH_MAIL_USERNAME: ${REDASH_MAIL_USERNAME:-}
+      REDASH_MAIL_PASSWORD: ${REDASH_MAIL_PASSWORD:-}
+      REDASH_MAIL_DEFAULT_SENDER: ${REDASH_MAIL_DEFAULT_SENDER:-redash@example.com}
+      QUEUES: 'scheduled_queries,schemas'
+      WORKERS_COUNT: '1'
+      PYTHONUNBUFFERED: '0'
+    depends_on:
+      redash:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redash-adhoc-worker:
+    image: redash/redash:26.9.0@sha256:fced015dbdb8bf171cbffe73e7841c9331c088b0fbf9542427cf4e72daa7f3c3
+    command: ['worker']
+    environment:
+      REDASH_HOST: ${REDASH_HOST:?REDASH_HOST must be supplied}
+      REDASH_DATABASE_URL: postgresql://${REDASH_DB_USER:-redash}:${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}@${REDASH_DB_HOST:-redash-db}:${REDASH_DB_PORT:-5432}/${REDASH_DB_NAME:-redash}
+      REDASH_REDIS_URL: redis://${REDASH_REDIS_HOST:-redash-redis}:${REDASH_REDIS_PORT:-6379}/0
+      REDASH_COOKIE_SECRET: ${REDASH_COOKIE_SECRET:?REDASH_COOKIE_SECRET must be supplied}
+      REDASH_SECRET_KEY: ${REDASH_SECRET_KEY:?REDASH_SECRET_KEY must be supplied}
+      REDASH_LOG_LEVEL: ${REDASH_LOG_LEVEL:-INFO}
+      REDASH_ENFORCE_HTTPS: ${REDASH_ENFORCE_HTTPS:-false}
+      REDASH_ENFORCE_CSRF: 'true'
+      REDASH_MAIL_SERVER: ${REDASH_MAIL_SERVER:-localhost}
+      REDASH_MAIL_PORT: ${REDASH_MAIL_PORT:-25}
+      REDASH_MAIL_USE_TLS: ${REDASH_MAIL_USE_TLS:-false}
+      REDASH_MAIL_USE_SSL: ${REDASH_MAIL_USE_SSL:-false}
+      REDASH_MAIL_USERNAME: ${REDASH_MAIL_USERNAME:-}
+      REDASH_MAIL_PASSWORD: ${REDASH_MAIL_PASSWORD:-}
+      REDASH_MAIL_DEFAULT_SENDER: ${REDASH_MAIL_DEFAULT_SENDER:-redash@example.com}
+      QUEUES: 'queries'
+      WORKERS_COUNT: '2'
+      PYTHONUNBUFFERED: '0'
+    depends_on:
+      redash:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redash-worker:
+    image: redash/redash:26.9.0@sha256:fced015dbdb8bf171cbffe73e7841c9331c088b0fbf9542427cf4e72daa7f3c3
+    command: ['worker']
+    environment:
+      REDASH_HOST: ${REDASH_HOST:?REDASH_HOST must be supplied}
+      REDASH_DATABASE_URL: postgresql://${REDASH_DB_USER:-redash}:${REDASH_DB_PASSWORD:?REDASH_DB_PASSWORD must be supplied}@${REDASH_DB_HOST:-redash-db}:${REDASH_DB_PORT:-5432}/${REDASH_DB_NAME:-redash}
+      REDASH_REDIS_URL: redis://${REDASH_REDIS_HOST:-redash-redis}:${REDASH_REDIS_PORT:-6379}/0
+      REDASH_COOKIE_SECRET: ${REDASH_COOKIE_SECRET:?REDASH_COOKIE_SECRET must be supplied}
+      REDASH_SECRET_KEY: ${REDASH_SECRET_KEY:?REDASH_SECRET_KEY must be supplied}
+      REDASH_LOG_LEVEL: ${REDASH_LOG_LEVEL:-INFO}
+      REDASH_ENFORCE_HTTPS: ${REDASH_ENFORCE_HTTPS:-false}
+      REDASH_ENFORCE_CSRF: 'true'
+      REDASH_MAIL_SERVER: ${REDASH_MAIL_SERVER:-localhost}
+      REDASH_MAIL_PORT: ${REDASH_MAIL_PORT:-25}
+      REDASH_MAIL_USE_TLS: ${REDASH_MAIL_USE_TLS:-false}
+      REDASH_MAIL_USE_SSL: ${REDASH_MAIL_USE_SSL:-false}
+      REDASH_MAIL_USERNAME: ${REDASH_MAIL_USERNAME:-}
+      REDASH_MAIL_PASSWORD: ${REDASH_MAIL_PASSWORD:-}
+      REDASH_MAIL_DEFAULT_SENDER: ${REDASH_MAIL_DEFAULT_SENDER:-redash@example.com}
+      QUEUES: 'periodic,emails,default'
+      WORKERS_COUNT: '1'
+      PYTHONUNBUFFERED: '0'
+    depends_on:
+      redash:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redash-db:

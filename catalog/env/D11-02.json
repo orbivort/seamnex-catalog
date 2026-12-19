@@ -1,0 +1,319 @@
+{
+  "format": "env-schema/v1",
+  "entryKey": "D11-02",
+  "appliesTo": {
+    "imageRef": "redash/redash:26.9.0"
+  },
+  "variables": [
+    {
+      "name": "REDASH_HOST",
+      "purpose": "Public base URL at which Redash is reached, with no trailing slash. Redash uses it to build absolute links in invitations, password resets, scheduled-query and alert notifications; behind an edge that forwards only a short host name or an internal address, leaving this at the image default produces links the browser cannot reach. Set it to the published route including the edge port (`https://redash.seamnex.localhost:8443` on the development edge). The platform derives it from the instance's own route at deploy time, so an instance under another slug or domain gets its own value without an override.",
+      "type": "url",
+      "required": true,
+      "defaultValue": "https://redash.seamnex.localhost:8443",
+      "constraint": "Absolute http(s) URL with a host and optional port, no trailing slash, path, query or fragment",
+      "rule": {
+        "pattern": "^https?://[^/?#\\s]+$",
+        "patternDescription": "an absolute http(s) URL with a host and no trailing slash, path, query or fragment"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_COOKIE_SECRET",
+      "purpose": "Flask secret key used to sign Redash session and remember-me cookies. Redash refuses to start when it is unset (`You must set the REDASH_COOKIE_SECRET environment variable`), and a shared or guessed value lets one deployment forge another's sessions. Store it in the platform secret store; rotating it signs every existing user out. Generate it with `openssl rand -hex 32`.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "32–128 characters from letters, digits and . _ ~ + / = -; must contain at least one letter",
+      "rule": {
+        "minLength": 32,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])[A-Za-z0-9._~+/=-]+$",
+        "patternDescription": "32–128 characters from letters, digits and . _ ~ + / = -, with at least one letter"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_SECRET_KEY",
+      "purpose": "Key Redash uses to encrypt stored data-source credentials and notification-destination secrets (it falls back to `REDASH_COOKIE_SECRET` when unset). Declaring it separately keeps session signing and credential encryption independent. It must stay stable across redeploys and backups: changing it leaves previously encrypted credentials unreadable until they are re-encrypted or re-entered. Generate it independently of `REDASH_COOKIE_SECRET`, for example with `openssl rand -hex 32`.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "32–128 characters from letters, digits and . _ ~ + / = -; must contain at least one letter and differ from REDASH_COOKIE_SECRET",
+      "rule": {
+        "minLength": 32,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])[A-Za-z0-9._~+/=-]+$",
+        "patternDescription": "32–128 characters from letters, digits and . _ ~ + / = -, with at least one letter"
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_DB_HOST",
+      "purpose": "Host of the PostgreSQL server holding Redash's metadata, saved queries and query results. The render set ships that server as the `redash-db` service, so the default is the service name; override it only to point at a database the platform does not manage, in which case the sidecar is bypassed.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "redash-db",
+      "constraint": "Hostname or IPv4 address reachable from the application containers, without a scheme, port or path",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+        "patternDescription": "a host name or IPv4 address, without a scheme, port or path"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_DB_PORT",
+      "purpose": "TCP port of that PostgreSQL server. `5432` is what the bundled `postgres:17.12-alpine` container listens on.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "5432",
+      "constraint": "1–65535",
+      "rule": {
+        "pattern": "^[0-9]{1,5}$",
+        "patternDescription": "a whole TCP port number, 1–65535"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_DB_NAME",
+      "purpose": "Name of the PostgreSQL database Redash creates its schema in. The sidecar creates it on first boot from `POSTGRES_DB`, which the render set derives from this same value, so the two cannot drift. Fixed at deployment creation: changing it after the database volume is initialised leaves the sidecar with the old database while the application looks for a new one.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "redash",
+      "constraint": "Letters, digits and underscores only, at most 63 characters",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_]+$",
+        "patternDescription": "letters, digits and underscores only",
+        "maxLength": 63
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_DB_USER",
+      "purpose": "PostgreSQL account Redash connects as and that the sidecar creates as its superuser. This first-boot step runs only while the `redash-db` volume is empty; changing the value afterwards leaves the application unable to authenticate. Postgres caps role names at 63 characters.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "redash",
+      "constraint": "Letters, digits and underscores only, at most 63 characters",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_]+$",
+        "patternDescription": "letters, digits and underscores only",
+        "maxLength": 63
+      },
+      "conditional": "first boot only — ignored by later reconfigures",
+      "secret": false,
+      "overrideCeiling": "profile_only"
+    },
+    {
+      "name": "REDASH_DB_PASSWORD",
+      "purpose": "Password of that PostgreSQL account, passed to the sidecar as `POSTGRES_PASSWORD` and embedded in `REDASH_DATABASE_URL`. Because the URL is assembled in the Compose file without percent-encoding, the allowed alphabet is restricted to URL-safe characters. The database sidecar sets the password only when the `redash-db` volume is first initialised; changing this value later does not rotate the PostgreSQL account. Stored in the platform secret store; no default.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16–128 characters, letters, digits and . _ ~ - only, with at least one letter and one digit; must not be `redash` or `postgres`",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 128,
+        "pattern": "^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9._~-]+$",
+        "patternDescription": "16–128 characters using letters, digits and . _ ~ -, with at least one letter and one digit",
+        "disallow": ["redash", "postgres"]
+      },
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_REDIS_HOST",
+      "purpose": "Host of the Redis server Redash uses for its RQ job queues, cache and rate-limit counters. The render set ships that server as the `redash-redis` service, so the default is the service name.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "redash-redis",
+      "constraint": "Hostname or IPv4 address reachable from the application containers, without a scheme, port or path",
+      "rule": {
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+        "patternDescription": "a host name or IPv4 address, without a scheme, port or path"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_REDIS_PORT",
+      "purpose": "TCP port of that Redis server. `6379` is what the bundled `redis:7.4.12-alpine` container listens on.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "6379",
+      "constraint": "1–65535",
+      "rule": {
+        "pattern": "^[0-9]{1,5}$",
+        "patternDescription": "a whole TCP port number, 1–65535"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_LOG_LEVEL",
+      "purpose": "Python logging level for the server, scheduler and worker processes. `INFO` is the upstream default and is enough to see startup migrations, query failures and mail errors without logging request bodies.",
+      "type": "enum",
+      "required": false,
+      "defaultValue": "INFO",
+      "constraint": null,
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "options": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+    },
+    {
+      "name": "REDASH_WEB_WORKERS",
+      "purpose": "Number of gunicorn worker processes the `redash` web service starts. Four is the upstream production template default; raise it only on a larger CPU shape, because each worker has its own Python memory footprint inside the instance's memory limit.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "4",
+      "constraint": "1–16",
+      "rule": {
+        "pattern": "^([1-9]|1[0-6])$",
+        "patternDescription": "a whole number between 1 and 16"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_GUNICORN_TIMEOUT",
+      "purpose": "Seconds a gunicorn worker may take on one HTTP request before it is killed. The upstream production template sets 60. Query execution itself is queued to the worker roles, so this mostly bounds slow API and dashboard-render requests; raise it for slow identity providers or very large dashboards.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "60",
+      "constraint": "30–900",
+      "rule": {
+        "pattern": "^([3-9][0-9]|[1-8][0-9]{2}|900)$",
+        "patternDescription": "a whole number between 30 and 900"
+      },
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_ENFORCE_HTTPS",
+      "purpose": "Whether Redash redirects plain-HTTP requests to HTTPS and marks its cookies `Secure`. It must remain `false` behind the platform edge: TLS ends at the edge and the internal hop is plain HTTP, and Redash's Flask ProxyFix wrapper trusts `X-Forwarded-For` and `Host` but not `X-Forwarded-Proto`, so enabling this would consider every edge-forwarded request insecure and redirect it to an HTTPS address the product container does not serve.",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": "false",
+      "constraint": "true | false",
+      "conditional": "must remain false while the platform edge terminates TLS; true only when Redash itself is the TLS endpoint",
+      "secret": false,
+      "overrideCeiling": "none"
+    },
+    {
+      "name": "REDASH_MAIL_SERVER",
+      "purpose": "Hostname or IP address of the SMTP relay Redash uses for invitations, password resets and alert e-mail. The default `localhost` points at no relay inside the container, so those messages are not delivered until this is set to a reachable server; dashboards, queries and API access do not depend on mail. The platform neither provides nor tests a relay.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "localhost",
+      "constraint": "Hostname or IPv4 address of at most 253 characters; default `localhost` disables delivery",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$",
+        "patternDescription": "a hostname or IPv4 address made of letters, digits, dots and hyphens"
+      },
+      "conditional": "Set to a reachable SMTP relay to enable invitations, password resets and alert e-mail; leave at localhost to disable delivery.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_PORT",
+      "purpose": "TCP port of the SMTP relay. The default `25` is the traditional relay port; use 587 with STARTTLS or 465 with implicit TLS when the relay requires them.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "25",
+      "constraint": "1–65535",
+      "rule": {
+        "pattern": "^(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
+        "patternDescription": "an integer between 1 and 65535"
+      },
+      "conditional": "Consulted only when REDASH_MAIL_SERVER names a reachable relay.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_USE_TLS",
+      "purpose": "Whether the SMTP connection upgrades with STARTTLS. Leave `false` for a relay on port 25 that does not offer it, and use `true` for a submission relay on port 587. Mutually exclusive with `REDASH_MAIL_USE_SSL`.",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": "false",
+      "constraint": "true | false",
+      "conditional": "Consulted only when REDASH_MAIL_SERVER names a reachable relay; not set together with REDASH_MAIL_USE_SSL.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_USE_SSL",
+      "purpose": "Whether the SMTP connection uses implicit TLS from the start, as on port 465. Mutually exclusive with `REDASH_MAIL_USE_TLS`.",
+      "type": "boolean",
+      "required": false,
+      "defaultValue": "false",
+      "constraint": "true | false",
+      "conditional": "Consulted only when REDASH_MAIL_SERVER names a reachable relay; not set together with REDASH_MAIL_USE_TLS.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_USERNAME",
+      "purpose": "SMTP authentication username when the relay requires authentication. Leave unset for an unauthenticated internal relay.",
+      "type": "string",
+      "required": false,
+      "defaultValue": null,
+      "constraint": "At most 255 characters; optional",
+      "rule": {
+        "maxLength": 255
+      },
+      "conditional": "Consulted only when the relay requires authentication.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_PASSWORD",
+      "purpose": "SMTP authentication password when the relay requires authentication. Stored in the platform secret store and injected at apply time; leave unset for an unauthenticated relay.",
+      "type": "secret",
+      "required": false,
+      "defaultValue": null,
+      "constraint": "At most 512 characters; optional",
+      "rule": {
+        "maxLength": 512
+      },
+      "conditional": "Consulted only when the relay requires authentication and REDASH_MAIL_USERNAME is set.",
+      "secret": true,
+      "overrideCeiling": "profile_and_instance"
+    },
+    {
+      "name": "REDASH_MAIL_DEFAULT_SENDER",
+      "purpose": "From address on invitations, password resets and alert notifications. The default `redash@example.com` is a placeholder for deployments without mail delivery; set it to a sender the relay accepts. Redash treats a configured sender as the marker that outgoing mail is enabled, so placeholder settings only surface as mail errors when a message is actually sent.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "redash@example.com",
+      "constraint": "Valid e-mail address of at most 255 characters",
+      "rule": {
+        "maxLength": 255,
+        "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+        "patternDescription": "an e-mail address such as redash@example.com"
+      },
+      "conditional": "Used only when a message is sent; set it to a sender the configured relay accepts.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance"
+    }
+  ]
+}

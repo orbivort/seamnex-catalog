@@ -1,0 +1,96 @@
+{
+  "key": "D07-01",
+  "domain": "HR & People Operations",
+  "cluster": "Core Operations",
+  "product": "OrangeHRM",
+  "description": "Employee records, leave and attendance, recruitment and self-service for a single-site SMB.",
+  "repoUrl": "https://github.com/orangehrm/orangehrm",
+  "licenseId": "GPL-3.0",
+  "stack": "PHP / MySQL",
+  "imageRef": "orangehrm/orangehrm:5.9.1",
+  "imageDigest": "sha256:45a0f734673169ada3aba23463ed4213dddd9bd843bb45e0e9c1f7dc18e357b4",
+  "upstream": {
+    "currentVersion": "5.9.1",
+    "latestVersion": "5.9.1",
+    "advisory": null,
+    "releaseUrl": "https://github.com/orangehrm/orangehrm/releases",
+    "checkedAt": "2026-12-15T03:45:00Z"
+  },
+  "guaranteeClass": "fa_gate",
+  "authMethod": "Proxy gate only — OrangeHRM keeps its own login (no header trust, no OIDC/SAML)",
+  "packaging": "compose",
+  "packagingSource": "vendored Compose render set @ v5.9.1 (official orangehrm/orangehrm:5.9.1 image from Docker Hub, with inline first-boot install and HTTPS-shim Compose configs, plus the MariaDB service the installer needs)",
+  "primaryInstanceId": null,
+  "sharedWith": [],
+  "httpPort": 80,
+  "resources": {
+    "cpu": 2,
+    "memoryMb": 3072,
+    "diskMb": 12288
+  },
+  "dependencies": ["database"],
+  "volumes": [
+    {
+      "name": "orangehrm-conf",
+      "mountPath": "/var/www/html/lib/confs",
+      "quotaMb": 1024
+    },
+    {
+      "name": "orangehrm-db",
+      "mountPath": "/var/lib/mysql",
+      "quotaMb": 8192
+    }
+  ],
+  "integration": {
+    "apiBaseUrl": "https://orangehrm.seamnex.local/web/index.php/api/v2",
+    "authMethod": "Proxy gate only — OrangeHRM keeps its own login (no header trust, no OIDC/SAML)",
+    "guaranteeClassVerified": "fa_gate",
+    "operationInventory": [
+      {
+        "id": "employees.read",
+        "label": "Read employees",
+        "mode": "read",
+        "description": "Employee master data, job titles and reporting lines.",
+        "path": "/web/index.php/api/v2/pim/employees",
+        "method": "GET"
+      },
+      {
+        "id": "leave.read",
+        "label": "Read leave requests",
+        "mode": "read",
+        "description": "Leave requests with employee, type, dates and approval state.",
+        "path": "/web/index.php/api/v2/leave/leave-requests",
+        "method": "GET"
+      },
+      {
+        "id": "leave.write",
+        "label": "Record leave request",
+        "mode": "write",
+        "description": "Create a leave request for approval inside the product.",
+        "path": "/web/index.php/api/v2/leave/leave-requests",
+        "method": "POST"
+      }
+    ],
+    "eventModes": [
+      {
+        "mode": "poll",
+        "label": "Poll approved leave",
+        "minimumIntervalMinutes": 30
+      }
+    ],
+    "credentialGranularity": "account",
+    "sessionMaxMinutes": 120,
+    "sloSupported": false,
+    "verifiedBy": "Platform Administrator",
+    "verifiedAt": "2026-11-01T01:00:00Z",
+    "nextReviewAt": "2027-01-31T01:00:00Z",
+    "stale": false
+  },
+  "owner": {
+    "name": "Platform Administrator",
+    "team": "Platform Operations"
+  },
+  "notes": "Payroll is out of scope: jurisdiction-specific and explicitly not portable. Leave and attendance are the MVP surface. The render set is a vendored Compose project — the official orangehrm/orangehrm:5.9.1 image from Docker Hub plus the MariaDB service the installer needs — and no image is built locally. The official image ships OrangeHRM uninstalled and consumes no ORANGEHRM_* variables by itself, so the render set mounts two inline Compose configs (orangehrm-bootstrap, orangehrm-install-once) that run the product's own CLI installer once from the declared ORANGEHRM_* environment, keyed on lib/confs/Conf.php; on failure Apache still starts so the web installer remains reachable, and restarts or reconfigures skip the install. Upstream's Dockerfile declares VOLUME [\"/var/www/html\"] and the image retains that anonymous volume; the render set mounts only orangehrm-conf at /var/www/html/lib/confs, and both orangehrm-conf and orangehrm-db (/var/lib/mysql, the schema itself) are worth backing up. OrangeHRM 5.9.1 requires the Application URL to be set during installation or upgrade for password-reset emails; without it reset emails are suppressed until php bin/console orangehrm:set-base-url <url> sets it. OrangeHRM Starter has no OIDC or SAML and reads no identity headers, so identity is gate-only: the edge protects the route and the product keeps its own login, which the first-boot installer provisions from the ORANGEHRM_ADMIN_* values. Its REST API is served under /web/index.php/api/v2/<module>; /api is not an OrangeHRM path. The silent installer stores neither a default language nor a timezone, so the product's own defaults apply until an administrator changes them in the UI — which is why those two variables are not offered.",
+  "deviation": "Upstream ships a Dockerfile and no Compose file, so the render set is vendored: docker-compose.yml with the official orangehrm/orangehrm:5.9.1 application image and a mariadb:11.4.14 service. Three deliberate deviations from upstream, recorded in upstream/D07-01/README.md: (1) the database service is added — the installer cannot run without one, and it *refuses* a database that already exists, which is why MARIADB_DATABASE is not set; (2) the application image is pulled directly from Docker Hub as orangehrm/orangehrm:5.9.1 instead of being built locally from the upstream Dockerfile, so the image carries no entrypoint hook or licence inventory; the render set restores a first-boot bootstrap and HTTPS shim through two inline Compose configs (orangehrm-bootstrap, orangehrm-install-once) and a command override that treats X-Forwarded-Proto: https as HTTPS, with every shell and PHP $ written $$ for Compose interpolation; (3) only lib/confs is mounted. Upstream's Dockerfile declares VOLUME [\"/var/www/html\"], which the official image retains, and mounting the whole application tree would shadow the installed product with an empty volume on every first run.",
+  "verifiedAt": "2026-11-01T01:00:00Z"
+}

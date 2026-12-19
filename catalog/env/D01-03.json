@@ -1,0 +1,201 @@
+{
+  "format": "env-schema/v1",
+  "entryKey": "D01-03",
+  "appliesTo": {
+    "imageRef": "seamnex/atomic-crm:2.0.0"
+  },
+  "variables": [
+    {
+      "name": "ATOMIC_CRM_PUBLIC_URL",
+      "purpose": "Public origin at which Atomic CRM is reached, with no trailing slash or path. It is written to the SPA runtime config as `supabaseUrl`, to GoTrue as `SITE_URL`, `API_EXTERNAL_URL` and the JWT issuer, to the generated Supabase runtime scripts, and to `CRM_BASE_URL` for Edge Functions. With the platform edge terminating TLS this must be the published HTTPS origin including the edge port (`https://atomic-crm.seamnex.localhost:8443` on the development edge). A plain `http://` value is accepted for local development only. Changing it after first boot invalidates existing user sessions until they sign in again.",
+      "type": "url",
+      "required": true,
+      "defaultValue": "https://atomic-crm.seamnex.localhost:8443",
+      "constraint": "Absolute http(s) origin with host and optional port, no trailing slash, path, query or fragment",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "pattern": "^https?://[^/?#\\s]+$",
+        "patternDescription": "an absolute http(s) URL with a host and no trailing slash, path, query or fragment"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_DB_PASSWORD",
+      "purpose": "Password for the `postgres` superuser of the private Supabase PostgreSQL service, which this render set also assigns to its `authenticator`, `pgbouncer`, `supabase_auth_admin`, `supabase_functions_admin` and `supabase_storage_admin` roles. It is interpolated unescaped into the sidecars' PostgreSQL connection URLs and service SQL, so it must be URL-safe. It is applied when the `atomic-crm-db` data volume is first initialized; changing it afterwards does not rotate the stored roles and breaks every sidecar until the database password is changed to match or the volume is reset. Store it in the platform secret store and keep it with any backup of `atomic-crm-db`; it has no default.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "16-128 URL-safe characters: letters, digits, dot, underscore, tilde or hyphen only",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 16,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._~-]+$",
+        "patternDescription": "16-128 URL-safe characters: letters, digits, dot, underscore, tilde or hyphen"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_ADMIN_EMAIL",
+      "purpose": "Email address and login of the first Atomic CRM administrator. The initializer creates this user once in GoTrue with the email already confirmed, so the first sign-in needs no mail delivery. It is matched as a Supabase Auth user; after provisioning, the in-app account email is authoritative and this value is not applied again. Use a monitored mailbox, because Atomic CRM addresses account and system notices here.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "crm.admin@example.com",
+      "constraint": "Valid email address of at most 255 bytes after trimming",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "maxLength": 255,
+        "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+        "patternDescription": "an email address such as crm.admin@example.com"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_ADMIN_PASSWORD",
+      "purpose": "Password for the first Atomic CRM administrator, sent to GoTrue when the initializer provisions the account. It is read only while no administrator exists; after first boot, change the password in Atomic CRM and this value no longer controls the account. Store it in the platform secret store and give it or the login to the operator. It has no default.",
+      "type": "secret",
+      "required": true,
+      "defaultValue": null,
+      "constraint": "12-72 printable non-space ASCII characters",
+      "conditional": null,
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 12,
+        "maxLength": 72,
+        "pattern": "^[!-~]+$",
+        "patternDescription": "12-72 printable non-space ASCII characters"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_ADMIN_FIRST_NAME",
+      "purpose": "First name stored in the first administrator's Atomic CRM sales profile when the account is provisioned. It is applied only on first boot; the profile stays editable in the application afterwards. Leading and trailing whitespace is stripped.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "Platform",
+      "constraint": "At most 255 characters after trimming; must contain a non-whitespace character",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "\\S",
+        "patternDescription": "contains at least one non-whitespace character"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_ADMIN_LAST_NAME",
+      "purpose": "Last name stored in the first administrator's Atomic CRM sales profile when the account is provisioned. It is applied only on first boot; the profile stays editable in the application afterwards. Leading and trailing whitespace is stripped.",
+      "type": "string",
+      "required": true,
+      "defaultValue": "Administrator",
+      "constraint": "At most 255 characters after trimming; must contain a non-whitespace character",
+      "conditional": null,
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "\\S",
+        "patternDescription": "contains at least one non-whitespace character"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_HOST",
+      "purpose": "Hostname or IP address of the SMTP relay GoTrue uses for invitations, email confirmation, email change and password recovery. The default `localhost` points at no relay inside the auth container, so mail is not delivered until this is set to a reachable relay; the application, sign-in and administrator-created accounts do not need SMTP. The platform neither provides nor tests a relay.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "localhost",
+      "constraint": "Hostname or IPv4 address of at most 253 characters; default `localhost` disables delivery",
+      "conditional": "Set together with the other ATOMIC_CRM_SMTP_* values to enable outbound email; leave at localhost to disable it.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$",
+        "patternDescription": "a hostname or IPv4 address made of letters, digits, dots and hyphens"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_PORT",
+      "purpose": "TCP port of the SMTP relay GoTrue connects to when ATOMIC_CRM_SMTP_HOST names a real relay. The default is the submission port 587.",
+      "type": "integer",
+      "required": false,
+      "defaultValue": "587",
+      "constraint": "Integer between 1 and 65535",
+      "conditional": "Consulted only when ATOMIC_CRM_SMTP_HOST names a reachable relay.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "pattern": "^(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
+        "patternDescription": "an integer between 1 and 65535"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_USER",
+      "purpose": "SMTP authentication username for the relay, if it requires authentication. Leave unset for unauthenticated relays. It is passed to GoTrue as GOTRUE_SMTP_USER.",
+      "type": "string",
+      "required": false,
+      "defaultValue": null,
+      "constraint": "At most 255 characters; optional",
+      "conditional": "Consulted only when ATOMIC_CRM_SMTP_HOST names a reachable relay that requires authentication.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "maxLength": 255
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_PASSWORD",
+      "purpose": "SMTP authentication password for the relay, if it requires authentication. Leave unset for unauthenticated relays. It is passed to GoTrue as GOTRUE_SMTP_PASS and never written to the runtime web config or exposed to the browser.",
+      "type": "secret",
+      "required": false,
+      "defaultValue": null,
+      "constraint": "At most 512 characters; optional",
+      "conditional": "Consulted only when ATOMIC_CRM_SMTP_HOST names a reachable relay that requires authentication.",
+      "secret": true,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "maxLength": 512
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_ADMIN_EMAIL",
+      "purpose": "Administrator From address GoTrue uses on mail it sends through SMTP. The default `noreply@example.com` is a placeholder for deployments without mail delivery; set it to a sender the relay accepts. It is passed as GOTRUE_SMTP_ADMIN_EMAIL.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "noreply@example.com",
+      "constraint": "Valid email address of at most 255 bytes after trimming",
+      "conditional": "Consulted only when ATOMIC_CRM_SMTP_HOST names a reachable relay.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "maxLength": 255,
+        "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+        "patternDescription": "an email address such as noreply@example.com"
+      }
+    },
+    {
+      "name": "ATOMIC_CRM_SMTP_SENDER_NAME",
+      "purpose": "Friendly sender name GoTrue uses on mail it sends through SMTP. It is passed as GOTRUE_SMTP_SENDER_NAME.",
+      "type": "string",
+      "required": false,
+      "defaultValue": "Atomic CRM",
+      "constraint": "1-255 characters after trimming; must contain a non-whitespace character",
+      "conditional": "Consulted only when ATOMIC_CRM_SMTP_HOST names a reachable relay.",
+      "secret": false,
+      "overrideCeiling": "profile_and_instance",
+      "rule": {
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "\\S",
+        "patternDescription": "contains at least one non-whitespace character"
+      }
+    }
+  ]
+}

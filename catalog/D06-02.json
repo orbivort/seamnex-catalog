@@ -1,0 +1,150 @@
+{
+  "key": "D06-02",
+  "domain": "ERP & Business Operations",
+  "cluster": "Core Operations",
+  "product": "Dolibarr",
+  "description": "Open-source ERP and CRM for SMBs covering customers, quotes, orders, invoices, products, stock, projects and accounting.",
+  "repoUrl": "https://github.com/Dolibarr/dolibarr",
+  "licenseId": "GPL-3.0",
+  "licenseNote": "Dolibarr is GPL-3.0-or-later (upstream COPYRIGHT at tag 24.0.4; catalog records the short form GPL-3.0). The official image's /var/www/html ships no top-level COPYING or COPYRIGHT file, so the normalized licence comes from the upstream source tag; the image bundles Debian, PHP, Apache and Composer components under their own licences. See THIRD-PARTY-NOTICES.md §4.7.",
+  "stack": "PHP / MySQL",
+  "imageRef": "dolibarr/dolibarr:24.0.4",
+  "imageDigest": "sha256:59b09a17550232765a92c4128dac21204c47d72fbf1a4dd4389d36ddef352fe4",
+  "upstream": {
+    "currentVersion": "24.0.4",
+    "latestVersion": "24.0.4",
+    "advisory": null,
+    "releaseUrl": "https://github.com/Dolibarr/dolibarr/releases",
+    "checkedAt": "2026-12-19T12:00:00Z"
+  },
+  "guaranteeClass": "fa_gate",
+  "authMethod": "Proxy gate only — Dolibarr keeps its own login (no header trust, no OIDC/SAML configured by this render set)",
+  "packaging": "compose",
+  "packagingSource": "vendored Compose render set (upstream/D06-02/docker-compose.yml) using the official dolibarr/dolibarr:24.0.4 image pulled from Docker Hub, pinned by tag and digest, with a mariadb:11.4.14 sidecar pinned by tag and digest",
+  "primaryInstanceId": null,
+  "sharedWith": [],
+  "httpPort": 80,
+  "resources": {
+    "cpu": 2,
+    "memoryMb": 3072,
+    "diskMb": 16384
+  },
+  "dependencies": ["database"],
+  "volumes": [
+    {
+      "name": "dolibarr-documents",
+      "mountPath": "/var/www/documents",
+      "quotaMb": 4096
+    },
+    {
+      "name": "dolibarr-custom",
+      "mountPath": "/var/www/html/custom",
+      "quotaMb": 1024
+    },
+    {
+      "name": "dolibarr-db",
+      "mountPath": "/var/lib/mysql",
+      "quotaMb": 8192
+    }
+  ],
+  "integration": {
+    "apiBaseUrl": "https://dolibarr.seamnex.localhost:8443/api/index.php",
+    "authMethod": "Proxy gate only — Dolibarr session login for the UI; REST API calls use a Dolibarr user account's API key in the DOLAPIKEY header",
+    "guaranteeClassVerified": "fa_gate",
+    "operationInventory": [
+      {
+        "id": "status.read",
+        "label": "Read instance status",
+        "mode": "read",
+        "description": "Dolibarr version, setup and database status.",
+        "path": "/api/index.php/status",
+        "method": "GET"
+      },
+      {
+        "id": "users.read",
+        "label": "Read users",
+        "mode": "read",
+        "description": "Dolibarr user accounts and their account status.",
+        "path": "/api/index.php/users",
+        "method": "GET"
+      },
+      {
+        "id": "thirdparties.read",
+        "label": "Read third parties",
+        "mode": "read",
+        "description": "Customers, prospects and suppliers with contact and classification data.",
+        "path": "/api/index.php/thirdparties",
+        "method": "GET"
+      },
+      {
+        "id": "products.read",
+        "label": "Read products and services",
+        "mode": "read",
+        "description": "Products and services with pricing, type and stock metadata.",
+        "path": "/api/index.php/products",
+        "method": "GET"
+      },
+      {
+        "id": "orders.read",
+        "label": "Read customer orders",
+        "mode": "read",
+        "description": "Customer orders with customer, dates, totals and fulfilment status.",
+        "path": "/api/index.php/orders",
+        "method": "GET"
+      },
+      {
+        "id": "invoices.read",
+        "label": "Read customer invoices",
+        "mode": "read",
+        "description": "Customer invoices with customer, payment status and totals.",
+        "path": "/api/index.php/invoices",
+        "method": "GET"
+      },
+      {
+        "id": "projects.read",
+        "label": "Read projects",
+        "mode": "read",
+        "description": "Projects with customer reference, status and dates.",
+        "path": "/api/index.php/projects",
+        "method": "GET"
+      },
+      {
+        "id": "tasks.read",
+        "label": "Read project tasks",
+        "mode": "read",
+        "description": "Project tasks with assignees, planned dates and progress.",
+        "path": "/api/index.php/tasks",
+        "method": "GET"
+      },
+      {
+        "id": "company.read",
+        "label": "Read company setup",
+        "mode": "read",
+        "description": "Company identity and country configured for the instance.",
+        "path": "/api/index.php/setup/company",
+        "method": "GET"
+      }
+    ],
+    "eventModes": [
+      {
+        "mode": "poll",
+        "label": "Poll Dolibarr REST API resources",
+        "minimumIntervalMinutes": 15
+      }
+    ],
+    "credentialGranularity": "account",
+    "sessionMaxMinutes": 24,
+    "sloSupported": false,
+    "verifiedBy": "Platform Administrator",
+    "verifiedAt": "2026-12-19T12:00:00Z",
+    "nextReviewAt": "2027-03-20T12:00:00Z",
+    "stale": false
+  },
+  "owner": {
+    "name": "Platform Administrator",
+    "team": "Platform Operations"
+  },
+  "notes": "The render set is a vendored Compose project using the official dolibarr/dolibarr:24.0.4 image from Docker Hub with a MariaDB 11.4.14 sidecar; no image is built locally. On first boot the image's own docker-run.sh writes /var/www/html/conf/conf.php from the DOLI_* environment, waits for MariaDB, creates the schema and tables, sets the company name and country, creates the first SuperAdmin from DOLI_ADMIN_LOGIN/DOLI_ADMIN_PASSWORD (MD5-hashed), activates DOLI_ENABLE_MODULES and writes /var/www/documents/install.lock before starting Apache; later starts skip database initialization while install.lock and the database exist. The named volumes dolibarr-documents (/var/www/documents), dolibarr-custom (/var/www/html/custom) and dolibarr-db (/var/lib/mysql) hold the state to back up; conf.php is regenerated from the environment when the container is recreated, so DOLI_URL_ROOT and DOLI_INSTANCE_UNIQUE_ID changes apply on reconfigure, while database/admin/module/company values are installation-time only. MariaDB creates the schema and application account on first initialization of dolibarr-db; changing DOLI_DB_PASSWORD or DOLI_DATABASE_ROOT_PASSWORD after that does not rotate either account. DOLI_URL_ROOT must be the public HTTPS route and the edge must forward X-Forwarded-Proto: https so Dolibarr's isHTTPS() marks its session cookie Secure and generates HTTPS redirects; no auto-prepend shim is included. The Api module is enabled by default and the REST API under /api/index.php uses per-account DOLAPIKEY credentials. PHP's default session.gc_maxlifetime is 1440 seconds (24 minutes) and no shorter session timeout is configured. No cron-role container is included; scheduled jobs would require a separate container with DOLI_CRON=1 sharing the volumes and database.",
+  "deviation": "Upstream Dolibarr/dolibarr ships application source but no runtime Compose definition for the official image, which is built from the separate Dolibarr/dolibarr-docker repository. This render set vendors docker-compose.yml pulling dolibarr/dolibarr:24.0.4 directly from Docker Hub (pinned by tag and digest) with a mariadb:11.4.14 sidecar pinned by tag and digest, and builds no local image. It mounts only /var/www/documents and /var/www/html/custom rather than the application tree, exposes port 80 with no published host port, and relies on the image's own docker-run.sh first-boot installer and upgrader rather than adding inline bootstrap configs. A cron-role service is not included; scheduled jobs require a separate container with DOLI_CRON=1 sharing the state volumes and database.",
+  "verifiedAt": "2026-12-19T12:00:00Z"
+}

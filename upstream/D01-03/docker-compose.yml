@@ -1,0 +1,507 @@
+# D01-03 Atomic CRM — Seamnex catalog definition.
+#
+# Atomic CRM does not publish an official container image. The `web` service is
+# built locally from this directory (Dockerfile) at the pinned v2.0.0 source
+# revision. Everything else is the official self-hosted Supabase stack, pinned
+# by tag and digest; there is no Supabase CLI, hosted project, or third-party
+# image in this file.
+#
+# First boot is coordinated by `init`, a long-running initializer (the platform
+# renderer requires every service to carry a restart policy). It generates this
+# instance's keys, writes the sidecars' environments to the secret volume, then
+# applies Atomic CRM's bundled migrations and creates the first administrator.
+# The sidecars wait for their environment file before starting (see
+# deploy/entrypoint.sh). Only `web` (port 80) is reachable from the platform
+# edge; no host port is published.
+name: atomic-crm
+
+services:
+  db:
+    image: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+    # Atomic CRM's attachment-cleanup trigger rewrites a loopback issuer to
+    # host.docker.internal (its local Supabase CLI fallback). Resolve that name
+    # to the Docker host so a loopback PUBLIC_URL reaches the published edge,
+    # not a port inside the database container.
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      # The image's migrate.sh runs psql during first boot; the socket path is
+      # what the official Compose file uses so it reaches its own server.
+      POSTGRES_HOST: /var/run/postgresql
+      POSTGRES_PORT: '5432'
+      PGPORT: '5432'
+      POSTGRES_DB: postgres
+      PGDATABASE: postgres
+      POSTGRES_PASSWORD: ${ATOMIC_CRM_DB_PASSWORD:?ATOMIC_CRM_DB_PASSWORD must be supplied}
+      PGPASSWORD: ${ATOMIC_CRM_DB_PASSWORD:?ATOMIC_CRM_DB_PASSWORD must be supplied}
+      JWT_EXP: '3600'
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - log_min_messages=fatal
+    volumes:
+      - atomic-crm-db:/var/lib/postgresql/data
+      - atomic-crm-db-config:/etc/postgresql-custom
+    configs:
+      - source: db-webhooks-sql
+        target: /docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql
+      - source: db-roles-sql
+        target: /docker-entrypoint-initdb.d/init-scripts/99-roles.sql
+      - source: db-jwt-sql
+        target: /docker-entrypoint-initdb.d/init-scripts/99-jwt.sql
+      - source: db-privileges-sql
+        target: /docker-entrypoint-initdb.d/migrations/99-privileges.sql
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'postgres', '-h', 'localhost']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  auth:
+    image: supabase/gotrue:v2.199.0@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SEAMNEX_ROLE: auth
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: '9999'
+      API_EXTERNAL_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${ATOMIC_CRM_DB_PASSWORD:?ATOMIC_CRM_DB_PASSWORD must be supplied}@db:5432/postgres
+      GOTRUE_DB_MAX_POOL_SIZE: '10'
+      GOTRUE_DB_MAX_IDLE_POOL_SIZE: '10'
+      GOTRUE_SITE_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}
+      GOTRUE_URI_ALLOW_LIST: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}/**
+      GOTRUE_DISABLE_SIGNUP: 'true'
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: '3600'
+      GOTRUE_JWT_ISSUER: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}/auth/v1
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: 'false'
+      GOTRUE_EXTERNAL_PHONE_ENABLED: 'false'
+      GOTRUE_MAILER_AUTOCONFIRM: 'false'
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      # SMTP is optional. An empty host falls back to a local-only sink so
+      # GoTrue starts; invitations and password recovery then need real SMTP
+      # settings before GoTrue can deliver them.
+      GOTRUE_SMTP_ADMIN_EMAIL: ${ATOMIC_CRM_SMTP_ADMIN_EMAIL:-noreply@example.com}
+      GOTRUE_SMTP_HOST: ${ATOMIC_CRM_SMTP_HOST:-localhost}
+      GOTRUE_SMTP_PORT: ${ATOMIC_CRM_SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${ATOMIC_CRM_SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${ATOMIC_CRM_SMTP_PASSWORD:-}
+      GOTRUE_SMTP_SENDER_NAME: ${ATOMIC_CRM_SMTP_SENDER_NAME:-Atomic CRM}
+    # GoTrue runs as the unprivileged `supabase` user; the wrapper is a plain
+    # /bin/sh file mounted read-only, and the generated env file is world-read.
+    entrypoint: ['/bin/sh', '/usr/local/bin/seamnex-entrypoint.sh']
+    command: ['auth']
+    configs:
+      - source: seamnex-entrypoint
+        target: /usr/local/bin/seamnex-entrypoint.sh
+    volumes:
+      - atomic-crm-secrets:/run/seamnex:ro
+    healthcheck:
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:9999/health']
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  rest:
+    # PostgREST is a static binary without a shell, so it cannot use the shell
+    # entrypoint. It reads its complete generated config (including the public
+    # JWKS) from the secret volume instead.
+    image: postgrest/postgrest:v14.18@sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ['/bin/postgrest', '/run/seamnex/postgrest.conf']
+    volumes:
+      - atomic-crm-secrets:/run/seamnex:ro
+    healthcheck:
+      # The admin server binds loopback only; --ready needs the same config
+      # file (and therefore the same host/port) the server was started with.
+      test: ['CMD', '/bin/postgrest', '--ready', '/run/seamnex/postgrest.conf']
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  storage:
+    image: supabase/storage-api:v1.98.7@sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SEAMNEX_ROLE: storage
+      STORAGE_PUBLIC_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}
+      REQUEST_ALLOW_X_FORWARDED_PATH: 'true'
+      FILE_SIZE_LIMIT: '52428800'
+      UPLOAD_SIGNED_URL_EXPIRATION_TIME: '7200'
+      STORAGE_BACKEND: file
+      GLOBAL_S3_BUCKET: stub
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      # Image transformations need the separate imgproxy service; Atomic CRM
+      # does not request them, so they stay off and no proxy is deployed.
+      ENABLE_IMAGE_TRANSFORMATION: 'false'
+    entrypoint: ['/bin/sh', '/usr/local/bin/seamnex-entrypoint.sh']
+    command: ['node', 'dist/start/server.js']
+    configs:
+      - source: seamnex-entrypoint
+        target: /usr/local/bin/seamnex-entrypoint.sh
+    volumes:
+      - atomic-crm-storage:/var/lib/storage
+      - atomic-crm-secrets:/run/seamnex:ro
+    healthcheck:
+      # 127.0.0.1, not localhost: the image binds IPv4 only and BusyBox wget
+      # tries ::1 first for "localhost".
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:5000/status']
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  api-gw:
+    # Official Kong gateway from the Supabase self-host stack. It is the only
+    # component that knows the opaque publishable/secret keys; it translates
+    # them to this instance's asymmetric JWTs before forwarding.
+    image: kong/kong:3.9.5@sha256:4bbd3148c708da48a8495bc75d86b4863e62ca056b9f22d6ff52e982a2446da1
+    environment:
+      SEAMNEX_ROLE: kong
+      KONG_DATABASE: 'off'
+      KONG_ROUTER_FLAVOR: expressions
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_DNS_NOT_FOUND_TTL: '1'
+      KONG_DNS_VALID_TTL: '5'
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,request-termination,ip-restriction,post-function
+      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
+      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
+      KONG_PROXY_ACCESS_LOG: /dev/stdout combined
+    entrypoint: ['/bin/sh', '/usr/local/bin/seamnex-entrypoint.sh']
+    command: ['/entrypoint.sh', 'kong', 'docker-start']
+    configs:
+      - source: seamnex-entrypoint
+        target: /usr/local/bin/seamnex-entrypoint.sh
+    volumes:
+      - atomic-crm-secrets:/run/seamnex:ro
+    networks:
+      default:
+        aliases:
+          - kong
+          - envoy
+    healthcheck:
+      test: ['CMD', 'kong', 'health']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  functions:
+    image: supabase/edge-runtime:v1.79.2@sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb
+    depends_on:
+      db:
+        condition: service_healthy
+      api-gw:
+        condition: service_started
+    environment:
+      SEAMNEX_ROLE: functions
+      SUPABASE_URL: http://api-gw:8000
+      SUPABASE_PUBLIC_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}
+      SUPABASE_DB_URL: postgresql://postgres:${ATOMIC_CRM_DB_PASSWORD:?ATOMIC_CRM_DB_PASSWORD must be supplied}@db:5432/postgres
+      VERIFY_JWT: 'false'
+      SB_JWT_ISSUER: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}/auth/v1
+      CRM_BASE_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}
+    entrypoint: ['/bin/sh', '/usr/local/bin/seamnex-entrypoint.sh']
+    command:
+      - edge-runtime
+      - start
+      - --user-worker-request-idle-timeout
+      - '150000'
+      - --main-service
+      - /home/deno/functions/main
+    configs:
+      - source: seamnex-entrypoint
+        target: /usr/local/bin/seamnex-entrypoint.sh
+    volumes:
+      - atomic-crm-functions:/home/deno/functions
+      - atomic-crm-deno-cache:/root/.cache/deno
+      - atomic-crm-secrets:/run/seamnex:ro
+    healthcheck:
+      test: ['CMD-SHELL', "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  atomic-crm-init:
+    # Locally built image, never pulled (ADR-BE-40). Also carries the SPA and
+    # the migration/initializer files; it runs only the initializer here.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: seamnex/atomic-crm:2.0.0
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ['node', '/app/deploy/init.mjs']
+    environment:
+      ATOMIC_CRM_PUBLIC_URL: ${ATOMIC_CRM_PUBLIC_URL:?ATOMIC_CRM_PUBLIC_URL must be supplied}
+      ATOMIC_CRM_DB_PASSWORD: ${ATOMIC_CRM_DB_PASSWORD:?ATOMIC_CRM_DB_PASSWORD must be supplied}
+      ATOMIC_CRM_ADMIN_EMAIL: ${ATOMIC_CRM_ADMIN_EMAIL:-crm.admin@example.com}
+      ATOMIC_CRM_ADMIN_PASSWORD: ${ATOMIC_CRM_ADMIN_PASSWORD:?ATOMIC_CRM_ADMIN_PASSWORD must be supplied}
+      ATOMIC_CRM_ADMIN_FIRST_NAME: ${ATOMIC_CRM_ADMIN_FIRST_NAME:-Platform}
+      ATOMIC_CRM_ADMIN_LAST_NAME: ${ATOMIC_CRM_ADMIN_LAST_NAME:-Administrator}
+    volumes:
+      - atomic-crm-secrets:/run/seamnex
+      - atomic-crm-runtime:/run/seamnex-web
+      - atomic-crm-functions:/home/deno/functions
+    restart: unless-stopped
+
+  web:
+    # Locally built SPA + same-origin nginx proxy. This is the product port.
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: seamnex/atomic-crm:2.0.0
+    pull_policy: never
+    depends_on:
+      atomic-crm-init:
+        condition: service_started
+      api-gw:
+        condition: service_started
+    entrypoint: ['/usr/local/bin/seamnex-web-entrypoint.sh']
+    volumes:
+      - atomic-crm-runtime:/run/seamnex-web:ro
+    expose:
+      - '80'
+    healthcheck:
+      # The SPA shell and the runtime config both have to be served.
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://127.0.0.1/config.js']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+configs:
+  seamnex-entrypoint:
+    # Gives every sidecar its instance-specific keys before exec'ing its own
+    # command. The init container owns the generated env-<role>.sh files.
+    content: |
+      #!/bin/sh
+      # Generic first-boot gate for the Supabase sidecars. The init container writes
+      # /run/seamnex/env-<role>.sh with this instance's generated keys; until it
+      # exists nothing that needs a key is started. Sourced files are generated by
+      # deploy/init.mjs and contain only quoted exports and, for Kong, a copy step.
+      set -eu
+      
+      role="$${SEAMNEX_ROLE:?SEAMNEX_ROLE is required}"
+      envfile="/run/seamnex/env-$${role}.sh"
+      
+      while [ ! -f "$$envfile" ]; do
+        sleep 1
+      done
+      
+      # shellcheck disable=SC1090
+      . "$$envfile"
+      
+      exec "$$@"
+  db-webhooks-sql:
+    content: |
+      BEGIN;
+        -- Create pg_net extension
+        CREATE EXTENSION IF NOT EXISTS pg_net SCHEMA extensions;
+        -- Create supabase_functions schema
+        CREATE SCHEMA supabase_functions AUTHORIZATION supabase_admin;
+        GRANT USAGE ON SCHEMA supabase_functions TO postgres, anon, authenticated, service_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON TABLES TO postgres, anon, authenticated, service_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON FUNCTIONS TO postgres, anon, authenticated, service_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA supabase_functions GRANT ALL ON SEQUENCES TO postgres, anon, authenticated, service_role;
+        -- supabase_functions.migrations definition
+        CREATE TABLE supabase_functions.migrations (
+          version text PRIMARY KEY,
+          inserted_at timestamptz NOT NULL DEFAULT NOW()
+        );
+        -- Initial supabase_functions migration
+        INSERT INTO supabase_functions.migrations (version) VALUES ('initial');
+        -- supabase_functions.hooks definition
+        CREATE TABLE supabase_functions.hooks (
+          id bigserial PRIMARY KEY,
+          hook_table_id integer NOT NULL,
+          hook_name text NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT NOW(),
+          request_id bigint
+        );
+        CREATE INDEX supabase_functions_hooks_request_id_idx ON supabase_functions.hooks USING btree (request_id);
+        CREATE INDEX supabase_functions_hooks_h_table_id_h_name_idx ON supabase_functions.hooks USING btree (hook_table_id, hook_name);
+        COMMENT ON TABLE supabase_functions.hooks IS 'Supabase Functions Hooks: Audit trail for triggered hooks.';
+        CREATE FUNCTION supabase_functions.http_request()
+          RETURNS trigger
+          LANGUAGE plpgsql
+          AS $$function$$
+          DECLARE
+            request_id bigint;
+            payload jsonb;
+            url text := TG_ARGV[0]::text;
+            method text := TG_ARGV[1]::text;
+            headers jsonb DEFAULT '{}'::jsonb;
+            params jsonb DEFAULT '{}'::jsonb;
+            timeout_ms integer DEFAULT 1000;
+          BEGIN
+            IF url IS NULL OR url = 'null' THEN
+              RAISE EXCEPTION 'url argument is missing';
+            END IF;
+      
+            IF method IS NULL OR method = 'null' THEN
+              RAISE EXCEPTION 'method argument is missing';
+            END IF;
+      
+            IF TG_ARGV[2] IS NULL OR TG_ARGV[2] = 'null' THEN
+              headers = '{"Content-Type": "application/json"}'::jsonb;
+            ELSE
+              headers = TG_ARGV[2]::jsonb;
+            END IF;
+      
+            IF TG_ARGV[3] IS NULL OR TG_ARGV[3] = 'null' THEN
+              params = '{}'::jsonb;
+            ELSE
+              params = TG_ARGV[3]::jsonb;
+            END IF;
+      
+            IF TG_ARGV[4] IS NULL OR TG_ARGV[4] = 'null' THEN
+              timeout_ms = 1000;
+            ELSE
+              timeout_ms = TG_ARGV[4]::integer;
+            END IF;
+      
+            CASE
+              WHEN method = 'GET' THEN
+                SELECT http_get INTO request_id FROM net.http_get(
+                  url,
+                  params,
+                  headers,
+                  timeout_ms
+                );
+              WHEN method = 'POST' THEN
+                payload = jsonb_build_object(
+                  'old_record', OLD,
+                  'record', NEW,
+                  'type', TG_OP,
+                  'table', TG_TABLE_NAME,
+                  'schema', TG_TABLE_SCHEMA
+                );
+      
+                SELECT http_post INTO request_id FROM net.http_post(
+                  url,
+                  payload,
+                  params,
+                  headers,
+                  timeout_ms
+                );
+              ELSE
+                RAISE EXCEPTION 'method argument % is invalid', method;
+            END CASE;
+      
+            INSERT INTO supabase_functions.hooks
+              (hook_table_id, hook_name, request_id)
+            VALUES
+              (TG_RELID, TG_NAME, request_id);
+      
+            RETURN NEW;
+          END
+        $$function$$;
+        -- Supabase super admin
+        DO
+        $$$$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1
+            FROM pg_roles
+            WHERE rolname = 'supabase_functions_admin'
+          )
+          THEN
+            CREATE USER supabase_functions_admin NOINHERIT CREATEROLE LOGIN NOREPLICATION;
+          END IF;
+        END
+        $$$$;
+        GRANT ALL PRIVILEGES ON SCHEMA supabase_functions TO supabase_functions_admin;
+        GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA supabase_functions TO supabase_functions_admin;
+        GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA supabase_functions TO supabase_functions_admin;
+        ALTER USER supabase_functions_admin SET search_path = "supabase_functions";
+        ALTER table "supabase_functions".migrations OWNER TO supabase_functions_admin;
+        ALTER table "supabase_functions".hooks OWNER TO supabase_functions_admin;
+        ALTER function "supabase_functions".http_request() OWNER TO supabase_functions_admin;
+        GRANT supabase_functions_admin TO postgres;
+        -- http_request() is SECURITY DEFINER and runs as supabase_functions_admin. Serializing
+        -- NEW/OLD can touch objects in the extensions schema (PostGIS geometry reads
+        -- extensions.spatial_ref_sys), so the role needs USAGE on it.
+        GRANT USAGE ON SCHEMA extensions TO supabase_functions_admin;
+        -- Remove unused supabase_pg_net_admin role
+        DO
+        $$$$
+        BEGIN
+          IF EXISTS (
+            SELECT 1
+            FROM pg_roles
+            WHERE rolname = 'supabase_pg_net_admin'
+          )
+          THEN
+            REASSIGN OWNED BY supabase_pg_net_admin TO supabase_admin;
+            DROP OWNED BY supabase_pg_net_admin;
+            DROP ROLE supabase_pg_net_admin;
+          END IF;
+        END
+        $$$$;
+        INSERT INTO supabase_functions.migrations (version) VALUES ('20210809183423_update_grants');
+        ALTER function supabase_functions.http_request() SECURITY DEFINER;
+        ALTER function supabase_functions.http_request() SET search_path = supabase_functions;
+        REVOKE ALL ON FUNCTION supabase_functions.http_request() FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION supabase_functions.http_request() TO postgres, anon, authenticated, service_role;
+      COMMIT;
+  db-roles-sql:
+    content: |
+      -- NOTE: change to your own passwords for production environments
+      \set pgpass `echo "$$POSTGRES_PASSWORD"`
+      
+      ALTER USER authenticator WITH PASSWORD :'pgpass';
+      ALTER USER pgbouncer WITH PASSWORD :'pgpass';
+      ALTER USER supabase_auth_admin WITH PASSWORD :'pgpass';
+      ALTER USER supabase_functions_admin WITH PASSWORD :'pgpass';
+      ALTER USER supabase_storage_admin WITH PASSWORD :'pgpass';
+  db-jwt-sql:
+    content: |
+      \set jwt_exp `echo "$$JWT_EXP"`
+      
+      ALTER DATABASE postgres SET "app.settings.jwt_exp" TO :'jwt_exp';
+  db-privileges-sql:
+    content: |
+      -- Keep new tables and sequences in the public schema closed to the API roles
+      -- until access is granted explicitly. New functions stay executable through
+      -- the built-in grant to PUBLIC.
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+        REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM anon, authenticated, service_role;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+        REVOKE USAGE, SELECT, UPDATE ON SEQUENCES FROM anon, authenticated, service_role;
+      ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+        REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;
+
+volumes:
+  atomic-crm-db:
+  atomic-crm-db-config:
+  atomic-crm-storage:
+  atomic-crm-secrets:
+  atomic-crm-runtime:
+  atomic-crm-functions:
+  atomic-crm-deno-cache:

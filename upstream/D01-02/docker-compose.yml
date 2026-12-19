@@ -1,0 +1,585 @@
+# Vendored render set — D01-02 Krayin CRM 2.2.0 (official Docker image)
+#
+# Krayin is a Laravel/MySQL CRM. The official `webkul/krayin:2.2.0` image from Docker Hub is
+# self-contained: it carries the application, nginx, PHP-FPM 8.3, MySQL 8.0 and a pre-migrated,
+# pre-seeded database. No image is built locally and there is no sidecar service.
+#
+# The official image is installer-built, not twelve-factor: it starts supervisord with a committed
+# .env (public APP_KEY, localhost URL, database password "krayin" and demo login admin@example.com /
+# admin123) and a MySQL datadir already populated with that password and administrator. Simply
+# starting the image would expose those credentials. This render set therefore adds one reviewed
+# first-boot wrapper (the only entrypoint override) and two helpers, all inline Compose configs:
+#
+#   1. seamnex-bootstrap.sh briefly starts the bundled datadir on a private, socket-only MySQL
+#      instance, before any network listener exists; seamnex-bootstrap.php sets the root password
+#      on an untouched datadir (later starts authenticate with that existing root credential),
+#      rotates the application database password to the declared value, replaces the factory
+#      administrator if and only if its password is still the shipped default, shuts that
+#      temporary MySQL down gracefully, and writes production keys into .env. It never patches
+#      application code or schema.
+#   2. It then re-enables the image's own supervisor topology (MySQL on 127.0.0.1:3306, PHP-FPM,
+#      nginx). On restarts the same helper rotates the application database password to the
+#      declared value, leaves an already-customised administrator untouched, and keeps
+#      configuration idempotent. The root credential must remain the one stored in the datadir.
+#   3. seamnex-proxy.php is loaded by PHP-FPM as an auto_prepend_file. It maps the edge's
+#      X-Forwarded-Proto: https to HTTPS so Laravel's redirects and Secure cookies agree with the
+#      TLS-terminating platform edge; Krayin does not install a trusted-proxy middleware itself.
+#
+# Compose interpolates `$` even inside inline config content: every shell/PHP `$` below is `$$`.
+# The catalog entry declares all secrets required; there are deliberately no password fallbacks.
+name: krayin
+
+services:
+  krayin:
+    # Official Webkul Krayin image, pinned by tag and content digest. Docker Hub is the provenance;
+    # the platform's trusted-registry allow-list must include docker.io/webkul.
+    image: webkul/krayin:2.2.0@sha256:5a5e6e86bdede8ecd72db7805c4a471c9111513efae95de3e8c80a7bb0e517b9
+    # The official supervisor config reads MYSQL_AUTOSTART for the bundled MySQL program. Keep it
+    # true: the database is part of the same service, there is no external DB or sidecar.
+    environment:
+      MYSQL_AUTOSTART: 'true'
+      # No credential defaults. The platform resolves these from the D01-02 environment schema and
+      # injects secrets; an operator using Compose directly must export every required variable.
+      KRAYIN_APP_URL: ${KRAYIN_APP_URL:?KRAYIN_APP_URL must be supplied}
+      KRAYIN_APP_KEY: ${KRAYIN_APP_KEY:?KRAYIN_APP_KEY must be supplied}
+      KRAYIN_APP_TIMEZONE: ${KRAYIN_APP_TIMEZONE:-UTC}
+      KRAYIN_DB_ROOT_PASSWORD: ${KRAYIN_DB_ROOT_PASSWORD:?KRAYIN_DB_ROOT_PASSWORD must be supplied}
+      KRAYIN_DB_PASSWORD: ${KRAYIN_DB_PASSWORD:?KRAYIN_DB_PASSWORD must be supplied}
+      KRAYIN_ADMIN_NAME: ${KRAYIN_ADMIN_NAME:-Platform Administrator}
+      KRAYIN_ADMIN_EMAIL: ${KRAYIN_ADMIN_EMAIL:-crm.admin@example.com}
+      KRAYIN_ADMIN_PASSWORD: ${KRAYIN_ADMIN_PASSWORD:?KRAYIN_ADMIN_PASSWORD must be supplied}
+    # Replace the installer entrypoint with the Seamnex wrapper. It execs supervisord itself after
+    # provisioning, so the image's default command is not used as a script argument.
+    entrypoint: ['/bin/sh', '/usr/local/bin/seamnex-bootstrap.sh']
+    # Only the platform's edge exposes the product. No host port may be published.
+    expose:
+      - '80'
+    volumes:
+      # The image bundles MySQL in this datadir; it must persist beyond the container.
+      - krayin-db:/var/lib/mysql
+      # Laravel writes compiled views, file sessions, logs and application uploads here. Without
+      # persistence every restart loses sessions and uploads (the schema remains in krayin-db).
+      - krayin-storage:/var/www/laravel-crm/storage
+    configs:
+      - source: krayin-bootstrap
+        target: /usr/local/bin/seamnex-bootstrap.sh
+      - source: krayin-bootstrap-php
+        target: /usr/local/bin/seamnex-bootstrap.php
+      - source: krayin-proxy-php
+        target: /usr/local/bin/seamnex-proxy.php
+    healthcheck:
+      # Check the product through both paths a user needs: Laravel must render the admin login page
+      # (PHP-FPM + nginx + database reads) and the declared application DB user must be able to
+      # query the schema. The image's own /health is a static nginx 200 and proves neither.
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS --max-time 5 http://127.0.0.1/admin/login >/dev/null &&
+          MYSQL_PWD="$$KRAYIN_DB_PASSWORD" mysql --protocol=TCP -h127.0.0.1 -ukrayin -Dkrayin -N -e 'SELECT 1' | grep -qx 1
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    # Allow the bundled MySQL a clean shutdown instead of Docker's 10-second SIGKILL deadline.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+configs:
+  krayin-bootstrap:
+    # Credential provisioning, configuration write, permissions and process handoff.
+    content: |
+      #!/bin/sh
+      # Seamnex first-boot wrapper for the official webkul/krayin:2.2.0 image.
+      #
+      # The official image bundles an already-migrated MySQL datadir with known demo
+      # credentials. Before supervisord exposes nginx, start that datadir briefly on
+      # a socket-only, non-networked bootstrap instance, secure the database and
+      # administrator credentials, and write production application configuration. The normal supervisor topology
+      # then runs the bundled MySQL on localhost:3306. No application code, image
+      # or schema is modified.
+
+      set -eu
+
+      APP_DIR=/var/www/laravel-crm
+      HELPER=/usr/local/bin/seamnex-bootstrap.php
+      SOCKET=/run/mysqld/seamnex-bootstrap.sock
+      PIDFILE=/run/mysqld/seamnex-bootstrap.pid
+
+      log() {
+          printf '[krayin-bootstrap] %s\n' "$$*"
+      }
+
+      fail() {
+          log "ERROR: $$*"
+          exit 1
+      }
+
+      for name in KRAYIN_APP_URL KRAYIN_APP_KEY KRAYIN_DB_ROOT_PASSWORD KRAYIN_DB_PASSWORD KRAYIN_ADMIN_NAME KRAYIN_ADMIN_EMAIL KRAYIN_ADMIN_PASSWORD; do
+          value=$$(printenv "$$name" 2>/dev/null || true)
+          [ -n "$$value" ] || fail "required environment variable $$name is missing or empty"
+      done
+
+      # /run is a tmpfs in the container; make the socket directory predictable
+      # even if a runtime recreates it. Remove only our private bootstrap remnants.
+      mkdir -p /run/mysqld /var/log/supervisor
+      chown mysql:mysql /run/mysqld
+      chmod 0700 /run/mysqld
+      rm -f "$$SOCKET" "$$PIDFILE"
+
+      log "starting bundled MySQL for credential rotation"
+      /usr/sbin/mysqld \
+          --user=mysql \
+          --datadir=/var/lib/mysql \
+          --socket="$$SOCKET" \
+          --pid-file="$$PIDFILE" \
+          --skip-networking \
+          --log-error=/var/log/mysql/seamnex-bootstrap.log &
+      MYSQLD_PID=$$!
+
+      cleanup_mysql() {
+          if [ -n "$${KRAYIN_DB_ROOT_PASSWORD:-}" ] && \
+              MYSQL_PWD="$$KRAYIN_DB_ROOT_PASSWORD" /usr/bin/mysqladmin --protocol=socket --socket="$$SOCKET" -uroot shutdown >/dev/null 2>&1; then
+              wait "$$MYSQLD_PID" 2>/dev/null || true
+          elif /usr/bin/mysqladmin --protocol=socket --socket="$$SOCKET" -uroot shutdown >/dev/null 2>&1; then
+              wait "$$MYSQLD_PID" 2>/dev/null || true
+          else
+              kill "$$MYSQLD_PID" 2>/dev/null || true
+              wait "$$MYSQLD_PID" 2>/dev/null || true
+          fi
+      }
+
+      mysql_ready=0
+      attempt=0
+      while [ "$$attempt" -lt 60 ]; do
+          if [ -S "$$SOCKET" ]; then
+              mysql_ready=1
+              break
+          fi
+          if ! kill -0 "$$MYSQLD_PID" 2>/dev/null; then
+              log "bundled MySQL exited before opening its bootstrap socket"
+              tail -n 40 /var/log/mysql/seamnex-bootstrap.log >&2 2>/dev/null || true
+              exit 1
+          fi
+          attempt=$$((attempt + 1))
+          sleep 1
+      done
+      if [ "$$mysql_ready" -ne 1 ]; then
+          log "timed out waiting for the bundled MySQL bootstrap socket"
+          tail -n 40 /var/log/mysql/seamnex-bootstrap.log >&2 2>/dev/null || true
+          kill "$$MYSQLD_PID" 2>/dev/null || true
+          exit 1
+      fi
+
+      if ! php "$$HELPER" provision "$$SOCKET"; then
+          cleanup_mysql
+          fail "database or administrator provisioning failed; services were not started"
+      fi
+
+      log "stopping bootstrap MySQL before starting the normal services"
+      cleanup_mysql
+      # A normal shutdown removes its socket; clean up any stale lock if it did not.
+      rm -f "$$SOCKET" "$$PIDFILE"
+
+      if ! php "$$HELPER" config; then
+          fail "application configuration failed; services were not started"
+      fi
+
+      # Named volumes initialised from the image already carry www-data ownership,
+      # but reassert it for restored or recreated volumes. Storage holds sessions,
+      # compiled views and application uploads; it must be writable by PHP-FPM.
+      chown -R www-data:www-data "$$APP_DIR/storage"
+      chmod 0750 "$$APP_DIR/storage"
+
+      # Make Laravel see HTTPS when the platform's TLS-terminating edge forwards the
+      # original scheme. FPM reads conf.d; CLI bootstrap did not load this prepend.
+      printf '%s\n' 'auto_prepend_file=/usr/local/bin/seamnex-proxy.php' \
+          > /etc/php/8.3/fpm/conf.d/zz-seamnex-proxy.ini
+
+      log "configuration complete; starting supervisord (MySQL, PHP-FPM, nginx)"
+      exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
+  krayin-bootstrap-php:
+    # MySQL/administrator provisioning and .env writer used by krayin-bootstrap.
+    content: |
+      <?php
+
+      declare(strict_types=1);
+
+      /*
+       * Seamnex first-boot configuration for the official webkul/krayin:2.2.0 image.
+       *
+       * The image is not a twelve-factor image: it ships a populated MySQL datadir, a
+       * working .env with a public APP_KEY and demo credentials, and a supervisor
+       * entrypoint that only starts services. This helper never changes application
+       * code. It secures the shipped database credentials and administrator before
+       * the services accept traffic, then writes only configuration keys in .env.
+       */
+
+      const APP_DIR = '/var/www/laravel-crm';
+      const ENV_FILE = APP_DIR . '/.env';
+
+      function seamnexLog(string $$message): void
+      {
+          fwrite(STDOUT, '[krayin-bootstrap] ' . $$message . PHP_EOL);
+      }
+
+      function seamnexFail(string $$message): never
+      {
+          fwrite(STDERR, '[krayin-bootstrap] ERROR: ' . $$message . PHP_EOL);
+          exit(1);
+      }
+
+      function seamnexEnv(string $$name): string
+      {
+          $$value = getenv($$name);
+          if ($$value === false) {
+              seamnexFail($$name . ' is not set');
+          }
+
+          return $$value;
+      }
+
+      function seamnexRequired(string $$name): string
+      {
+          $$value = seamnexEnv($$name);
+          if (trim($$value) === '') {
+              seamnexFail($$name . ' must not be empty');
+          }
+
+          return $$value;
+      }
+
+      /** @return list<string> */
+      function seamnexTimezones(): array
+      {
+          static $$zones = null;
+          if ($$zones === null) {
+              $$zones = array_values(array_unique(array_merge(['UTC'], timezone_identifiers_list())));
+          }
+
+          return $$zones;
+      }
+
+      function seamnexTimezone(): string
+      {
+          $$timezone = seamnexEnv('KRAYIN_APP_TIMEZONE');
+          if ($$timezone === '') {
+              $$timezone = 'UTC';
+          }
+          if (!in_array($$timezone, seamnexTimezones(), true)) {
+              seamnexFail('KRAYIN_APP_TIMEZONE is not a recognised PHP/IANA timezone identifier');
+          }
+
+          return $$timezone;
+      }
+
+      function seamnexUrl(): string
+      {
+          $$url = seamnexRequired('KRAYIN_APP_URL');
+          if (preg_match('~^https?://[^/?#\s]+$$~', $$url) !== 1) {
+              seamnexFail('KRAYIN_APP_URL must be an absolute http(s) URL with no trailing slash, path, query or fragment');
+          }
+
+          return $$url;
+      }
+
+      function seamnexAppKey(): string
+      {
+          $$key = seamnexRequired('KRAYIN_APP_KEY');
+          if (preg_match('~^base64:[A-Za-z0-9+/]{43}=$$~', $$key) !== 1) {
+              seamnexFail('KRAYIN_APP_KEY must be a Laravel base64: key containing 32 random bytes');
+          }
+          $$decoded = base64_decode(substr($$key, 7), true);
+          if ($$decoded === false || strlen($$decoded) !== 32) {
+              seamnexFail('KRAYIN_APP_KEY does not decode to 32 bytes');
+          }
+
+          return $$key;
+      }
+
+      function seamnexTryPdo(string $$socket, string $$password): ?PDO
+      {
+          try {
+              return new PDO(
+                  'mysql:unix_socket=' . $$socket . ';charset=utf8mb4',
+                  'root',
+                  $$password,
+                  [
+                      PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                      PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                      PDO::ATTR_EMULATE_PREPARES => false,
+                      PDO::ATTR_TIMEOUT => 3,
+                  ],
+              );
+          } catch (Throwable) {
+              return null;
+          }
+      }
+
+      function seamnexConnectRoot(string $$socket, string $$rootPassword): PDO
+      {
+          $$lastError = 'the temporary MySQL server did not become ready';
+          for ($$attempt = 1; $$attempt <= 30; $$attempt++) {
+              // On an existing datadir the configured root password is authoritative.
+              $$pdo = seamnexTryPdo($$socket, $$rootPassword);
+              if ($$pdo !== null) {
+                  seamnexLog('opening the existing database for credential rotation');
+                  return $$pdo;
+              }
+
+              // A freshly initialised official datadir has an empty root password once.
+              // This attempt only succeeds while the server listens on our private,
+              // authentication-socket-only bootstrap socket and nothing else has set it.
+              try {
+                  $$pdo = new PDO(
+                      'mysql:unix_socket=' . $$socket . ';charset=utf8mb4',
+                      'root',
+                      '',
+                      [
+                          PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                          PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                          PDO::ATTR_EMULATE_PREPARES => false,
+                          PDO::ATTR_TIMEOUT => 3,
+                      ],
+                  );
+                  seamnexLog('bootstrapping the shipped database and replacing its factory credentials');
+                  $$pdo->exec("ALTER USER 'root'@'localhost' IDENTIFIED BY " . $$pdo->quote($$rootPassword));
+                  seamnexLog('database root credential secured');
+
+                  return $$pdo;
+              } catch (Throwable $$error) {
+                  $$lastError = $$error->getMessage();
+              }
+              usleep(500_000);
+          }
+
+          seamnexFail(
+              'could not authenticate to MySQL as root; check KRAYIN_DB_ROOT_PASSWORD or restore the database volume (' . $$lastError . ')',
+          );
+      }
+
+      function seamnexProvision(string $$socket): void
+      {
+          $$rootPassword = seamnexRequired('KRAYIN_DB_ROOT_PASSWORD');
+          $$appPassword = seamnexRequired('KRAYIN_DB_PASSWORD');
+          $$adminName = trim(seamnexRequired('KRAYIN_ADMIN_NAME'));
+          $$adminEmail = trim(seamnexRequired('KRAYIN_ADMIN_EMAIL'));
+          $$adminPassword = seamnexRequired('KRAYIN_ADMIN_PASSWORD');
+
+          if (strlen($$rootPassword) < 16 || strlen($$rootPassword) > 256) {
+              seamnexFail('KRAYIN_DB_ROOT_PASSWORD must be 16-256 printable non-space ASCII characters');
+          }
+          if (strlen($$appPassword) < 16 || strlen($$appPassword) > 256) {
+              seamnexFail('KRAYIN_DB_PASSWORD must be 16-256 printable non-space ASCII characters');
+          }
+          if (preg_match('/^[!-~]+$$/', $$rootPassword) !== 1 || preg_match('/^[!-~]+$$/', $$appPassword) !== 1) {
+              seamnexFail('database passwords must contain only printable non-space ASCII characters');
+          }
+          if ($$rootPassword === $$appPassword) {
+              seamnexFail('KRAYIN_DB_ROOT_PASSWORD and KRAYIN_DB_PASSWORD must be different secrets');
+          }
+          if (strlen($$adminName) === 0 || strlen($$adminName) > 255) {
+              seamnexFail('KRAYIN_ADMIN_NAME must be 1-255 bytes long');
+          }
+          if (filter_var($$adminEmail, FILTER_VALIDATE_EMAIL) === false || strlen($$adminEmail) > 255) {
+              seamnexFail('KRAYIN_ADMIN_EMAIL must be a valid email address of at most 255 bytes');
+          }
+          if (strlen($$adminPassword) < 12 || strlen($$adminPassword) > 72 || preg_match('/^[!-~]+$$/', $$adminPassword) !== 1) {
+              seamnexFail('KRAYIN_ADMIN_PASSWORD must be 12-72 printable non-space ASCII characters');
+          }
+          if (hash_equals('admin123', $$adminPassword)) {
+              seamnexFail('KRAYIN_ADMIN_PASSWORD must not be the shipped default');
+          }
+
+          $$pdo = seamnexConnectRoot($$socket, $$rootPassword);
+
+          $$database = $$pdo->query(
+              "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'krayin'",
+          )->fetchColumn();
+          if ($$database !== 'krayin') {
+              seamnexFail('the shipped krayin database is missing; restore the database volume from the official image');
+          }
+          // The bootstrap connection has no default schema; select the shipped one
+          // before reading or updating the administrator row below.
+          $$pdo->exec('USE `krayin`');
+
+          $$appQuoted = $$pdo->quote($$appPassword);
+          foreach (["'krayin'@'127.0.0.1'", "'krayin'@'localhost'"] as $$account) {
+              // CREATE IF NOT EXISTS makes a partial previous first boot recoverable;
+              // ALTER rotates the baked "krayin" password on every start so a changed
+              // secret takes effect without recreating the datadir.
+              $$pdo->exec(
+                  'CREATE USER IF NOT EXISTS ' . $$account . " IDENTIFIED WITH mysql_native_password BY " . $$appQuoted,
+              );
+              $$pdo->exec(
+                  'ALTER USER ' . $$account . " IDENTIFIED WITH mysql_native_password BY " . $$appQuoted,
+              );
+              $$pdo->exec('GRANT ALL PRIVILEGES ON `krayin`.* TO ' . $$account);
+          }
+          $$pdo->exec('FLUSH PRIVILEGES');
+          seamnexLog('application database credential rotated');
+
+          $$pdo->beginTransaction();
+          try {
+              $$admin = $$pdo->query('SELECT id, password FROM users WHERE id = 1 FOR UPDATE')->fetch();
+              if (!is_array($$admin)) {
+                  throw new RuntimeException('the shipped administrator row (users.id=1) is missing');
+              }
+
+              if (!password_verify('admin123', (string) $$admin['password'])) {
+                  // Never overwrite an operator who has already chosen a real password.
+                  $$pdo->commit();
+                  seamnexLog('administrator already has a non-default password; leaving the account untouched');
+
+                  return;
+              }
+
+              $$hash = password_hash($$adminPassword, PASSWORD_BCRYPT, ['cost' => 12]);
+              if (!is_string($$hash)) {
+                  throw new RuntimeException('could not hash the administrator password');
+              }
+              $$update = $$pdo->prepare(
+                  'UPDATE users SET name = ?, email = ?, password = ?, role_id = 1, status = 1, updated_at = ? WHERE id = 1',
+              );
+              $$update->execute([$$adminName, $$adminEmail, $$hash, gmdate('Y-m-d H:i:s')]);
+              if ($$update->rowCount() !== 1) {
+                  throw new RuntimeException('the shipped administrator row was not updated');
+              }
+              $$pdo->commit();
+              seamnexLog('administrator email and password provisioned');
+          } catch (Throwable $$error) {
+              if ($$pdo->inTransaction()) {
+                  $$pdo->rollBack();
+              }
+              throw $$error;
+          }
+      }
+
+      /** Quote a value for phpdotenv's double-quoted grammar, or leave a safe atom bare. */
+      function seamnexDotenvValue(string $$value): string
+      {
+          if (preg_match('/^[A-Za-z0-9_.,:\/@%+=-]+$$/', $$value) === 1) {
+              return $$value;
+          }
+          if (preg_match('/[\x00-\x08\x0E-\x1F]/', $$value) === 1) {
+              seamnexFail('a configuration value contains a control character the .env parser cannot represent');
+          }
+
+          // phpdotenv supports \\, \", \$$, \n, \r, \t, \f and \v in double quotes.
+          return '"' . strtr($$value, [
+              '\\' => '\\\\',
+              '"' => '\\"',
+              '$$' => '\\$$',
+              "\n" => '\\n',
+              "\r" => '\\r',
+              "\t" => '\\t',
+              "\f" => '\\f',
+              "\v" => '\\v',
+          ]) . '"';
+      }
+
+      function seamnexWriteConfig(): void
+      {
+          $$url = seamnexUrl();
+          $$key = seamnexAppKey();
+          $$timezone = seamnexTimezone();
+          $$appPassword = seamnexRequired('KRAYIN_DB_PASSWORD');
+          if (preg_match('/^[!-~]{16,256}$$/', $$appPassword) !== 1) {
+              seamnexFail('KRAYIN_DB_PASSWORD must be 16-256 printable non-space ASCII characters');
+          }
+
+          $$updates = [
+              'APP_ENV' => 'production',
+              'APP_KEY' => $$key,
+              'APP_DEBUG' => 'false',
+              'APP_URL' => $$url,
+              'APP_TIMEZONE' => $$timezone,
+              'DB_CONNECTION' => 'mysql',
+              'DB_HOST' => '127.0.0.1',
+              'DB_PORT' => '3306',
+              'DB_DATABASE' => 'krayin',
+              'DB_USERNAME' => 'krayin',
+              'DB_PASSWORD' => $$appPassword,
+              'SESSION_DRIVER' => 'file',
+              // The platform terminates TLS. Keep the cookie Secure unless an
+              // operator explicitly configures a plain-HTTP development URL.
+              'SESSION_SECURE_COOKIE' => str_starts_with(strtolower($$url), 'https://') ? 'true' : 'false',
+          ];
+
+          $$env = file_get_contents(ENV_FILE);
+          if ($$env === false) {
+              seamnexFail('cannot read ' . ENV_FILE);
+          }
+
+          foreach ($$updates as $$name => $$value) {
+              $$line = $$name . '=' . seamnexDotenvValue($$value);
+              $$pattern = '/^' . preg_quote($$name, '/') . '=.*$$/m';
+              if (preg_match($$pattern, $$env) === 1) {
+                  $$env = preg_replace_callback($$pattern, static fn (): string => $$line, $$env, 1);
+                  if ($$env === null) {
+                      seamnexFail('could not update ' . $$name . ' in ' . ENV_FILE);
+                  }
+              } else {
+                  $$env = rtrim($$env, "\n") . PHP_EOL . $$line . PHP_EOL;
+              }
+          }
+
+          $$temporary = ENV_FILE . '.seamnex.tmp';
+          if (file_put_contents($$temporary, $$env) === false) {
+              seamnexFail('cannot write ' . $$temporary);
+          }
+          @chmod($$temporary, 0640);
+          @chown($$temporary, 'www-data');
+          @chgrp($$temporary, 'www-data');
+          if (!rename($$temporary, ENV_FILE)) {
+              @unlink($$temporary);
+              seamnexFail('cannot atomically replace ' . ENV_FILE);
+          }
+          seamnexLog('wrote production application configuration');
+      }
+
+      try {
+          $$command = $$argv[1] ?? '';
+          if ($$command === 'provision') {
+              $$socket = $$argv[2] ?? '';
+              if ($$socket === '') {
+                  seamnexFail('usage: seamnex-bootstrap.php provision <mysql-socket>');
+              }
+              seamnexProvision($$socket);
+          } elseif ($$command === 'config') {
+              seamnexWriteConfig();
+          } else {
+              seamnexFail('usage: seamnex-bootstrap.php provision <mysql-socket> | config');
+          }
+      } catch (Throwable $$error) {
+          seamnexFail($$error->getMessage());
+      }
+  krayin-proxy-php:
+    # PHP-FPM auto-prepend HTTPS compatibility shim for the TLS-terminating edge.
+    content: |
+      <?php
+
+      /*
+       * Seamnex edge compatibility for Krayin.
+       *
+       * Traefik terminates TLS and forwards X-Forwarded-Proto. Krayin's Laravel
+       * bootstrap does not trust that header, so without this prepend the redirect
+       * to /admin/login and generated URLs would use http. Only the first forwarded
+       * scheme is consulted, and only "https" changes the request view. No header
+       * is trusted for authentication; identity remains Krayin's own session login.
+       */
+
+      if (PHP_SAPI !== 'fpm-fcgi') {
+          return;
+      }
+
+      $$forwardedProto = $$_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '';
+      if (is_string($$forwardedProto)) {
+          $$first = strtolower(trim(explode(',', $$forwardedProto)[0]));
+          if ($$first === 'https') {
+              $$_SERVER['HTTPS'] = 'on';
+              $$_SERVER['SERVER_PORT'] = '443';
+          }
+      }
+volumes:
+  krayin-db:
+  krayin-storage:

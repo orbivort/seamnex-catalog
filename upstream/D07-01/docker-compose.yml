@@ -1,0 +1,373 @@
+# Vendored render set — D07-01 OrangeHRM 5.9.1
+#
+# OrangeHRM cannot run on its own: every screen past the login form reads a MySQL schema. The
+# catalog entry declares `database` as a dependency; this file adds the MariaDB service the web
+# installer needs, because the official image ships OrangeHRM uninstalled.
+#
+# Deviations from the upstream distribution (README.md has the longer version):
+#   1. the application service pulls the official `orangehrm/orangehrm:5.9.1` image directly from
+#      Docker Hub, pinned by tag and digest. No local build is performed. Because the image ships
+#      OrangeHRM uninstalled and has no bootstrap hook, the service mounts two inline Compose
+#      configs (`orangehrm-bootstrap`, `orangehrm-install-once`) that complete the product's own CLI
+#      installer once from the `ORANGEHRM_*` environment, keyed on `lib/confs/Conf.php`; Compose
+#      interpolates `$`, so every shell and PHP `$` in those blocks is written `$$`;
+#   2. the database service is added here: `mariadb:11.4.14` with a named volume and a healthcheck.
+#      The installer creates the schema itself and *refuses* a pre-existing database, so this file
+#      deliberately does **not** set `MARIADB_DATABASE`;
+#   3. only `lib/confs` is mounted. Upstream declares `VOLUME ["/var/www/html"]`; mounting the whole
+#      application tree would shadow the installed product with an empty volume on every first run.
+name: orangehrm
+
+services:
+  orangehrm-db:
+    image: mariadb:11.4.14@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    environment:
+      # No fallback on purpose: `${...:-root}` is the kind of default that makes every instance of
+      # every product share a superuser password. The catalog entry declares this variable required.
+      MARIADB_ROOT_PASSWORD: ${ORANGEHRM_DATABASE_ROOT_PASSWORD:?ORANGEHRM_DATABASE_ROOT_PASSWORD must be supplied}
+    volumes:
+      - orangehrm-db:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    # Every other product's database service declares this; without it a host reboot leaves the
+    # database down while the application is restarted, and the instance reports unhealthy for ever.
+    restart: unless-stopped
+
+  orangehrm:
+    # Official OrangeHRM Starter image, published by the OrangeHRM organisation on Docker Hub.
+    image: orangehrm/orangehrm:5.9.1@sha256:45a0f734673169ada3aba23463ed4213dddd9bd843bb45e0e9c1f7dc18e357b4
+    # The platform edge terminates TLS and forwards plain HTTP, and OrangeHRM's Symfony kernel does
+    # not call `setTrustedProxies()`, so it ignores `X-Forwarded-Proto` unless PHP is told about it.
+    # Without this shim the app derives the session cookie name and generated redirects from
+    # `http://`, which disagrees with the browser and the sign-in relay (`orangehrm` Secure cookie
+    # vs `_orangehrm`) and sends the browser to `http://<route>:443/...` where the edge answers 404.
+    # The official image has no entrypoint hook, so the service command writes the prepend file into
+    # the container layer, then hands off to the inline first-boot bootstrap. `HTTP_X_FORWARDED_PROTO`
+    # is the value the edge sets. Compose interpolates `$` in the inline `configs` content, so every
+    # shell and PHP `$` there is doubled (`$$`) and Compose restores `$` when it mounts the file.
+    command:
+      - sh
+      - -c
+      - >-
+        printf '%s\n'
+        '<?php $$p = strtolower(trim(explode(",", (string) ($$_SERVER["HTTP_X_FORWARDED_PROTO"] ?? ""))[0])); if ($$p === "https") { $$_SERVER["HTTPS"] = "on"; $$_SERVER["SERVER_PORT"] = 443; }'
+        > /usr/local/etc/php/prepend-proxy.php &&
+        printf '%s\n' 'auto_prepend_file=/usr/local/etc/php/prepend-proxy.php'
+        > /usr/local/etc/php/conf.d/zz-seamnex-proxy.ini &&
+        exec sh /usr/local/bin/seamnex-bootstrap.sh
+    configs:
+      - source: orangehrm-bootstrap
+        target: /usr/local/bin/seamnex-bootstrap.sh
+      - source: orangehrm-install-once
+        target: /usr/local/bin/seamnex-install-once.php
+    depends_on:
+      orangehrm-db:
+        condition: service_healthy
+    # The application's own port. The platform rewrites `ports:` into `expose:` and asserts zero
+    # published ports immediately before apply, so the route never depends on a host binding.
+    expose: ['80']
+    volumes:
+      - orangehrm-conf:/var/www/html/lib/confs
+    healthcheck:
+    # A socket check, not an HTTP check: `/` answers with a redirect to the web installer until
+    # the first-boot install writes `lib/confs/Conf.php`. An HTTP check would pass before that
+    # marker exists on a failed install, so the product's readiness is verified by the platform.
+      test: ['CMD', 'php', '-r', "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 240s
+    # The only service in this render set that answered on the product port without a restart policy,
+    # so a host reboot left the instance down until an operator noticed.
+    restart: unless-stopped
+
+configs:
+  orangehrm-bootstrap:
+    content: |
+      #!/bin/sh
+      #
+      # Container entrypoint for the OrangeHRM render set: install once, then run Apache.
+      #
+      # The upstream image ships the product **uninstalled** — `/` answers with the web installer and
+      # nothing creates the schema until an operator walks through it in a browser. A platform that reports
+      # "ready" on an installer page has deployed nothing an employee can use, and the catalog entry
+      # already declares every value the installer needs, so the install runs here instead.
+      #
+      # Three properties this script keeps:
+      #   1. **Idempotent.** `lib/confs/Conf.php` is the marker OrangeHRM itself uses (`Config::isInstalled`)
+      #      and it lives on the mounted `orangehrm-conf` volume, so a restart never reinstalls and never
+      #      touches a schema that already exists.
+      #   2. **Bounded.** The database is a sibling container; the wait is capped (inside the installer, with
+      #      a logged reason) so a broken database fails the deployment instead of hanging it.
+      #   3. **Survivable.** A failed install does *not* stop Apache. The operator still gets the product's
+      #      own web installer on the route, with the reason in the container log, rather than an instance
+      #      that reports ready with nothing behind it.
+      #
+      # The install itself is `seamnex-install-once.php`: the config it writes is YAML, and quoting operator
+      # values for YAML belongs in a language that can do it correctly rather than in shell string surgery.
+      set -eu
+
+      APP_DIR=/var/www/html
+      CONF_FILE="$$APP_DIR/lib/confs/Conf.php"
+
+      log() { printf '[orangehrm-bootstrap] %s\n' "$$*"; }
+
+      # The configuration directory is a named volume: on a fresh instance Docker creates it owned by root,
+      # while the application runs as www-data and must be able to write `Conf.php` into it.
+      chown -R www-data:www-data "$$APP_DIR/lib/confs" 2>/dev/null || true
+
+      # The install runs as root because it writes `installer/cli_install_config.yaml` — a directory the
+      # application must not be able to modify at runtime — and the script hands the four writable
+      # directories back to www-data when it is done.
+      if [ -f "$$CONF_FILE" ]; then
+        log 'already installed; starting Apache'
+      elif php /usr/local/bin/seamnex-install-once.php; then
+        log 'installation finished; starting Apache'
+      else
+        log 'installation did not complete; Apache starts anyway so the web installer is reachable'
+      fi
+
+      exec docker-php-entrypoint apache2-foreground
+  orangehrm-install-once:
+    content: |
+      <?php
+
+      /**
+       * First-boot install for OrangeHRM, driven from the environment the catalog declares.
+       *
+       * Kept in PHP rather than in the shell for one reason: the installer config is YAML, and every value
+       * in it (names, e-mail addresses, passwords) comes from an operator. `json_encode` produces a
+       * correctly quoted YAML scalar — YAML 1.2 is a JSON superset — so a password containing a colon, a
+       * quote or a backslash cannot corrupt the document or the install that follows it.
+       *
+       * Idempotence lives in `lib/confs/Conf.php`, the marker OrangeHRM itself uses (`Config::isInstalled`),
+       * on the mounted `orangehrm-conf` volume: a restart never reinstalls, never touches an existing
+       * schema, and never re-prompts for anything.
+       */
+
+      declare(strict_types=1);
+
+      const APP_DIR = '/var/www/html';
+      const CONF_FILE = APP_DIR . '/lib/confs/Conf.php';
+      const INSTALLER_CONFIG = APP_DIR . '/installer/cli_install_config.yaml';
+
+      function logLine(string $$message): void
+      {
+          fwrite(STDOUT, '[orangehrm-install] ' . $$message . PHP_EOL);
+      }
+
+      /** A YAML scalar, JSON-quoted: valid YAML for any string, including quotes and newlines. */
+      function scalar(string $$value): string
+      {
+          return (string) json_encode($$value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+      }
+
+      function env(string $$name, ?string $$fallback = null): string
+      {
+          $$value = getenv($$name);
+          if ($$value === false || trim($$value) === '') {
+              return $$fallback ?? '';
+          }
+          return $$value;
+      }
+
+      if (is_file(CONF_FILE)) {
+          logLine('already installed (' . CONF_FILE . ' exists); skipping');
+          exit(0);
+      }
+
+      /**
+       * Wait for the database, bounded.
+       *
+       * The database is a sibling container: on a cold start the application can be up before MariaDB has
+       * initialised, and the installer would then fail on a connection error that looks like a
+       * configuration mistake. Two minutes is generous for a first initialisation and short enough that a
+       * genuinely broken database surfaces as a failed deployment instead of a hung one.
+       */
+      function waitForDatabase(int $$attempts = 60, int $$delaySeconds = 2): bool
+      {
+          $$host = env('ORANGEHRM_DATABASE_HOST', 'orangehrm-db');
+          $$port = env('ORANGEHRM_DATABASE_PORT', '3306');
+          $$user = env('ORANGEHRM_DATABASE_ROOT_USER', 'root');
+          $$password = env('ORANGEHRM_DATABASE_ROOT_PASSWORD');
+          $$lastError = '';
+
+          for ($$attempt = 1; $$attempt <= $$attempts; $$attempt++) {
+              try {
+                  new PDO(
+                      sprintf('mysql:host=%s;port=%s', $$host, $$port),
+                      $$user,
+                      $$password,
+                      [PDO::ATTR_TIMEOUT => 3, PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+                  );
+                  logLine(sprintf('database %s:%s accepted a connection (attempt %d)', $$host, $$port, $$attempt));
+                  return true;
+              } catch (Throwable $$error) {
+                  $$lastError = $$error->getMessage();
+                  sleep($$delaySeconds);
+              }
+          }
+
+          logLine(sprintf('database %s:%s did not answer within %ds: %s', $$host, $$port, $$attempts * $$delaySeconds, $$lastError));
+          return false;
+      }
+
+      $$required = [
+          'ORANGEHRM_DATABASE_ROOT_PASSWORD' => env('ORANGEHRM_DATABASE_ROOT_PASSWORD'),
+          'ORANGEHRM_DATABASE_PASSWORD' => env('ORANGEHRM_DATABASE_PASSWORD'),
+          'ORANGEHRM_ADMIN_PASSWORD' => env('ORANGEHRM_ADMIN_PASSWORD'),
+      ];
+      $$missing = array_keys(array_filter($$required, static fn (string $$value): bool => $$value === ''));
+      if ($$missing !== []) {
+          logLine('cannot install, these variables are empty: ' . implode(', ', $$missing));
+          exit(1);
+      }
+
+      /*
+       * The installer asks the person installing to accept OrangeHRM's licence. That acceptance is theirs:
+       * the platform may hand an operator every value the install needs, but it may not read a licence on
+       * their behalf and answer "yes". The install therefore refuses before it writes anything, and Apache
+       * still starts (see seamnex-bootstrap.sh), so the product's own installer is reachable and says the
+       * same thing in the browser.
+       */
+      if (env('ORANGEHRM_INSTALLER_LICENSE_AGREED', 'false') !== 'true') {
+          logLine(
+              'cannot install: ORANGEHRM_INSTALLER_LICENSE_AGREED is not "true", so no licence acceptance is ' .
+              'recorded. Set it on the instance once an operator has read the release archive\'s LICENSE and ' .
+              'accepts its terms; until then the web installer is reachable on this route.'
+          );
+          exit(1);
+      }
+
+      if (!waitForDatabase()) {
+          exit(1);
+      }
+
+      $$baseUrl = trim(env('ORANGEHRM_BASE_URL'));
+
+      $$yaml = "database:\n"
+          . '  hostName: ' . scalar(env('ORANGEHRM_DATABASE_HOST', 'orangehrm-db')) . "\n"
+          . '  hostPort: ' . scalar(env('ORANGEHRM_DATABASE_PORT', '3306')) . "\n"
+          . '  databaseName: ' . scalar(env('ORANGEHRM_DATABASE_NAME', 'orangehrm')) . "\n"
+          . '  privilegedDatabaseUser: ' . scalar(env('ORANGEHRM_DATABASE_ROOT_USER', 'root')) . "\n"
+          . '  privilegedDatabasePassword: ' . scalar($$required['ORANGEHRM_DATABASE_ROOT_PASSWORD']) . "\n"
+          // Two accounts on purpose: the application must not run as the account allowed to create
+          // databases and grant privileges. `createDBUser()` creates this second account for one schema.
+          . "  useSameDbUserForOrangeHRM: n\n"
+          . '  orangehrmDatabaseUser: ' . scalar(env('ORANGEHRM_DATABASE_USER', 'orangehrm')) . "\n"
+          . '  orangehrmDatabasePassword: ' . scalar($$required['ORANGEHRM_DATABASE_PASSWORD']) . "\n"
+          // The installer creates the schema itself and *refuses* a database that already exists, which is
+          // why the compose file does not set MARIADB_DATABASE.
+          . "  isExistingDatabase: n\n"
+          // Declared by the catalog entry; when enabled the installer also writes the key file into
+          // `lib/confs`, which the `orangehrm-conf` volume already covers.
+          . '  enableDataEncryption: ' . (env('ORANGEHRM_DATA_ENCRYPTION', 'false') === 'true' ? 'y' : 'n') . "\n"
+          . "\n"
+          . "organization:\n"
+          . '  name: ' . scalar(env('ORANGEHRM_ORGANIZATION_NAME', 'OrangeHRM')) . "\n"
+          // ISO 3166-1 alpha-2: stored in `ohrm_organization_gen_info.country`, a two-character column.
+          . '  country: ' . scalar(env('ORANGEHRM_ORGANIZATION_COUNTRY', 'DE')) . "\n"
+          . "\n"
+          // OrangeHRM 5.9.1 stores the application URL (`instance.base_url`) for absolute links that
+          // leave the request cycle, chiefly password-reset emails. Without it the install still
+          // succeeds, but no password reset email is sent until `php bin/console orangehrm:set-base-url`
+          // sets it; a value the installer rejects is likewise treated as "not configured".
+          . "instance:\n"
+          . '  baseUrl: ' . ($$baseUrl !== '' ? scalar($$baseUrl) : '~') . "\n"
+          . "\n"
+          . "admin:\n"
+          . '  adminUserName: ' . scalar(env('ORANGEHRM_ADMIN_USERNAME', 'Admin')) . "\n"
+          . '  adminPassword: ' . scalar($$required['ORANGEHRM_ADMIN_PASSWORD']) . "\n"
+          . '  adminEmployeeFirstName: ' . scalar(env('ORANGEHRM_ADMIN_FIRST_NAME', 'OrangeHRM')) . "\n"
+          . '  adminEmployeeLastName: ' . scalar(env('ORANGEHRM_ADMIN_LAST_NAME', 'Admin')) . "\n"
+          . '  workEmail: ' . scalar(env('ORANGEHRM_ADMIN_EMAIL', 'admin@example.com')) . "\n"
+          . "  contactNumber: ~\n"
+          // The installer posts this registration to OrangeHRM's service; consent is the operator's
+          // decision and the platform does not assume it, so the value is read from the catalog entry.
+          . '  registrationConsent: ' . (env('ORANGEHRM_REGISTRATION_CONSENT', 'false') === 'true' ? 'true' : 'false') . "\n"
+          . "\n"
+          . "license:\n"
+          // Reached only when the operator set ORANGEHRM_INSTALLER_LICENSE_AGREED above.
+          . "  agree: y\n";
+
+      if (@file_put_contents(INSTALLER_CONFIG, $$yaml) === false) {
+          logLine('cannot write ' . INSTALLER_CONFIG);
+          exit(1);
+      }
+      @chmod(INSTALLER_CONFIG, 0640);
+      logLine('wrote the installer config from the environment');
+
+      chdir(APP_DIR);
+      $$command = 'php installer/cli_install.php 2>&1';
+      logLine('running: ' . $$command);
+      passthru($$command, $$status);
+
+      if (!is_file(CONF_FILE)) {
+          /**
+           * A failed install is not retryable in place: the installer creates the schema and the `orangehrm`
+           * database user *before* it writes `Conf.php`, so a second attempt meets `CREATE DATABASE
+           * "already exists"` (or `CREATE USER` on 1396) and would fail the same way on every restart. Say
+           * which state the instance is in, so the operator resets the volume instead of retrying blindly.
+           */
+          $$database = env('ORANGEHRM_DATABASE_NAME', 'orangehrm');
+          try {
+              $$pdo = new PDO(
+                  sprintf('mysql:host=%s;port=%s', env('ORANGEHRM_DATABASE_HOST', 'orangehrm-db'), env('ORANGEHRM_DATABASE_PORT', '3306')),
+                  env('ORANGEHRM_DATABASE_ROOT_USER', 'root'),
+                  env('ORANGEHRM_DATABASE_ROOT_PASSWORD'),
+                  [PDO::ATTR_TIMEOUT => 3, PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+              );
+              $$exists = $$pdo->query(
+                  'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ' . $$pdo->quote($$database),
+              )->fetchColumn();
+              if ((int) $$exists > 0) {
+                  logLine(sprintf(
+                      'the schema `%s` already exists but %s does not: an earlier attempt was interrupted. '
+                      . 'The installer refuses an existing database, so reset the orangehrm-db volume '
+                      . '(delete the instance and deploy again) before retrying.',
+                      $$database,
+                      CONF_FILE,
+                  ));
+              }
+          } catch (Throwable $$error) {
+              logLine('could not inspect the database state: ' . $$error->getMessage());
+          }
+          logLine('the install did not produce ' . CONF_FILE . ' (exit ' . $$status . ')');
+          exit(1);
+      }
+
+      /**
+       * Hand the application its own directories back.
+       *
+       * The install ran as root, and OrangeHRM's own image already treats `lib/confs`, `src/cache`,
+       * `src/log` and `src/config` as the writable surface. Leaving them owned by root would give the
+       * running application a read-only cache and log — an install that succeeds and then degrades.
+       */
+      $$writable = ['lib/confs', 'src/cache', 'src/log', 'src/config'];
+      foreach ($$writable as $$relative) {
+          $$path = APP_DIR . '/' . $$relative;
+          if (!is_dir($$path)) {
+              continue;
+          }
+          $$iterator = new RecursiveIteratorIterator(
+              new RecursiveDirectoryIterator($$path, FilesystemIterator::SKIP_DOTS),
+              RecursiveIteratorIterator::SELF_FIRST,
+          );
+          @chown($$path, 'www-data');
+          @chgrp($$path, 'www-data');
+          foreach ($$iterator as $$item) {
+              @chown($$item->getPathname(), 'www-data');
+              @chgrp($$item->getPathname(), 'www-data');
+          }
+      }
+
+      logLine('install complete; Conf.php written');
+      exit(0);
+
+volumes:
+  orangehrm-conf:
+  orangehrm-db:

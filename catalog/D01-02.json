@@ -1,0 +1,72 @@
+{
+  "key": "D01-02",
+  "domain": "CRM & Sales Pipeline",
+  "cluster": "Revenue & Customer",
+  "product": "Krayin CRM",
+  "description": "Open-source CRM for a single-site SMB: leads, persons, quotes, activities and workflow automation.",
+  "repoUrl": "https://github.com/krayin/laravel-crm",
+  "licenseId": "MIT",
+  "stack": "PHP / MySQL",
+  "imageRef": "webkul/krayin:2.2.0",
+  "imageDigest": "sha256:5a5e6e86bdede8ecd72db7805c4a471c9111513efae95de3e8c80a7bb0e517b9",
+  "upstream": {
+    "currentVersion": "2.2.0",
+    "latestVersion": "2.2.8",
+    "advisory": null,
+    "releaseUrl": "https://github.com/krayin/laravel-crm/releases",
+    "checkedAt": "2026-12-18T16:15:00Z"
+  },
+  "guaranteeClass": "fa_gate",
+  "authMethod": "Proxy gate only — Krayin keeps its own login (no OIDC/SAML and no inbound REST API)",
+  "packaging": "compose",
+  "packagingSource": "vendored Compose render set upstream/D01-02/docker-compose.yml @ v2.2.0 (official webkul/krayin:2.2.0 image from Docker Hub, pinned by tag and digest, with inline bootstrap and HTTPS-shim Compose configs)",
+  "primaryInstanceId": null,
+  "sharedWith": [],
+  "httpPort": 80,
+  "resources": {
+    "cpu": 2,
+    "memoryMb": 3072,
+    "diskMb": 12288
+  },
+  "dependencies": [
+    "database"
+  ],
+  "volumes": [
+    {
+      "name": "krayin-db",
+      "mountPath": "/var/lib/mysql",
+      "quotaMb": 8192
+    },
+    {
+      "name": "krayin-storage",
+      "mountPath": "/var/www/laravel-crm/storage",
+      "quotaMb": 2048
+    }
+  ],
+  "integration": {
+    "apiBaseUrl": "https://krayin-crm.seamnex.local/admin",
+    "authMethod": "Proxy gate only — Krayin keeps its own login (no OIDC/SAML and no inbound REST API)",
+    "guaranteeClassVerified": "fa_gate",
+    "operationInventory": [],
+    "eventModes": [
+      {
+        "mode": "webhook",
+        "label": "Workflow-triggered outbound webhook to a public HTTP(S) endpoint"
+      }
+    ],
+    "credentialGranularity": "none",
+    "sessionMaxMinutes": 120,
+    "sloSupported": false,
+    "verifiedBy": "Platform Administrator",
+    "verifiedAt": "2026-12-18T16:15:00Z",
+    "nextReviewAt": "2027-03-19T16:15:00Z",
+    "stale": false
+  },
+  "owner": {
+    "name": "Platform Administrator",
+    "team": "Platform Operations"
+  },
+  "notes": "Krayin is MIT-licensed (`/var/www/laravel-crm/LICENSE`, Copyright 2010-2025 Webkul Software). The official `webkul/krayin:2.2.0` image is self-contained: it bundles MySQL 8.0, PHP-FPM 8.3, nginx and a pre-migrated, pre-seeded database, so there is no MariaDB sidecar or locally built image. The image ships public demo credentials (admin@example.com / admin123) plus a public APP_KEY and database password. The vendored render set adds three inline Compose configs and replaces only the entrypoint: on each start it starts the bundled MySQL on a private socket, sets the root password from KRAYIN_DB_ROOT_PASSWORD on the first boot or authenticates with that existing password afterwards, rotates the application account password to KRAYIN_DB_PASSWORD, replaces the first administrator only while the shipped password still verifies as `admin123`, writes a production `.env` and then hands off to the image's supervisor (MySQL on 127.0.0.1:3306, PHP-FPM and nginx). After an operator changes the administrator password, later environment changes to KRAYIN_ADMIN_* do not overwrite it. After the first boot, changing KRAYIN_DB_ROOT_PASSWORD alone does not rotate the MySQL root password and makes bootstrap authentication fail until the original root credential is supplied. Both `krayin-db` and `krayin-storage` hold state worth backing up; storage contains file sessions, compiled views, logs and uploads. Identity is gate-only: the platform edge protects the route and Krayin keeps its own browser session login. There is no supported inbound REST API in the open-source 2.2.0 core (`apiBaseUrl` names the admin UI only; installer API routes are setup-only and must not be used for integration). The only integration surface is outbound: workflow automation can trigger administrator-configured webhooks on Lead, Person, Activity and Quote workflows, with templated URL, method, headers and payload. Krayin's webhook guard rejects loopback, private and reserved destinations, so a private platform endpoint is not reachable without a publicly routable HTTPS relay. The official image tag is 2.2.0 while the latest upstream source release is 2.2.8; upgrade when an official image for a newer release is published.",
+  "deviation": "Upstream `krayin/laravel-crm` ships the web application and its own installation flow, not this Compose render set; Krayin's official image is the installer-built `webkul/krayin:2.2.0` from Docker Hub, pulled directly and pinned by tag and digest with no local build or sidecar. Deliberate changes, recorded in upstream/D01-02/README.md: (1) a vendored single-service Compose definition uses only `expose: ['80']`, named volumes `krayin-db` and `krayin-storage`, and a healthcheck that renders `/admin/login` and queries the schema with the rotated application account — upstream's `/health` is only a static nginx 200; (2) three inline Compose configs (`krayin-bootstrap`, `krayin-bootstrap-php`, `krayin-proxy-php`) are mounted under `/usr/local/bin` and only the entrypoint is overridden, so the shipped demo credentials and public keys never reach a network listener, production `.env` is written from declared environment variables, and Laravel treats the edge's `X-Forwarded-Proto: https` as HTTPS for secure cookies and redirects; every shell and PHP `$` is written `$$` for Compose interpolation; (3) the vendored `docker-compose.yml` is the reviewed source of truth when the resolver cannot clone the official application source, and the integration metadata declares only the outbound workflow webhook surface rather than claiming an inbound REST API that the core does not provide. Application code and schema are never modified; the helper changes only runtime configuration, the application database password, the root password on first boot, the factory administrator while its password is unchanged, and storage ownership. It opens the bundled datadir through a temporary socket-only MySQL instance before supervisord starts. KRAYIN_DB_ROOT_PASSWORD must be the datadir's existing root password on every start after first boot (a later change is not applied), while KRAYIN_DB_PASSWORD is re-applied to the application account on every start. It never resets an already-changed administrator password.",
+  "verifiedAt": "2026-12-18T16:15:00Z"
+}
